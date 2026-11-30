@@ -21,7 +21,27 @@ docker run --rm -p 8080:8080 \
 
 The tags `latest` and `2026-11-30` include `linux/arm64` and `linux/amd64`. This image is simple mode. A set Raft variable makes the process exit. The tag `2026-11-26` is the earlier image. The database file is `/data/osd1.db`. To build from this repo, run `docker compose -f deploy/compose.yml up -d --build`. The Helm chart is `deploy/helm/osd1`. Install steps are on the [operations](docs/operations.md) page.
 
-Download a static Linux binary from the `2026-11-30` release. `osd1-linux-arm64` is for arm64. `osd1-linux-amd64` is for x86-64.
+The `2026-11-30` release has two static Linux binaries. Both omit Raft. `osd1-linux-arm64` is for arm64. `osd1-linux-amd64` is for x86-64.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SpringWinter-Research/OSD1/main/scripts/install.sh | sh
+```
+
+Debian and Ubuntu. The same script packs that binary and installs it with `apt-get`. `sudo apt-get remove osd1` removes the package.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SpringWinter-Research/OSD1/main/scripts/install.sh | sh -s -- apt
+```
+
+macOS and Linux with Homebrew. This compiles the simple-mode binary from the `2026-11-30` tag.
+
+```bash
+brew tap springwinter-research/osd1 https://github.com/SpringWinter-Research/OSD1
+brew trust springwinter-research/osd1
+brew install osd1
+```
+
+The release files are also available directly.
 
 ```bash
 curl -fsSL -o osd1 https://github.com/SpringWinter-Research/OSD1/releases/download/2026-11-30/osd1-linux-arm64

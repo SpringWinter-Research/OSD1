@@ -59,6 +59,26 @@ The process stops on SIGINT and on SIGTERM.
 The `2026-11-30` GitHub release has two static files. `osd1-linux-arm64` is for arm64. `osd1-linux-amd64` is for x86-64. Both omit Raft. These files do not need glibc. The image binary does.
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/SpringWinter-Research/OSD1/main/scripts/install.sh | sh
+```
+
+Debian and Ubuntu. The same script packs that binary and installs it with `apt-get`. `sudo apt-get remove osd1` removes the package.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SpringWinter-Research/OSD1/main/scripts/install.sh | sh -s -- apt
+```
+
+macOS and Linux with Homebrew. `Formula/osd1.rb` compiles the simple-mode binary from the `2026-11-30` tag.
+
+```bash
+brew tap springwinter-research/osd1 https://github.com/SpringWinter-Research/OSD1
+brew trust springwinter-research/osd1
+brew install osd1
+```
+
+The release files are also available directly.
+
+```bash
 curl -fsSL -o osd1 https://github.com/SpringWinter-Research/OSD1/releases/download/2026-11-30/osd1-linux-arm64
 chmod +x osd1
 ./osd1 new

@@ -1,29 +1,56 @@
 //! Process startup. Simple mode is the default and does not open a Raft log.
 //! Raft mode is chosen once, from the environment, before the HTTP listener starts.
+//! A binary built without the `raft` feature rejects those variables.
 
+#[cfg(feature = "raft")]
 mod exec;
+#[cfg(feature = "raft")]
 mod wire;
 
 use std::env;
+#[cfg(feature = "raft")]
 use std::future::Future;
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+#[cfg(feature = "raft")]
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(feature = "raft")]
+use std::time::Instant;
 
 use osd1_engine::SqliteWorker;
 use osd1_http::{router, AppState};
+#[cfg(feature = "raft")]
 use osd1_raft::{
     join_cluster, raft_dir, raft_dir_has_state, remove_member, ApplyHook, BodyHorizonHook,
     InstallHook, RaftNode, SnapshotHook, SqlStore, TcpNode,
 };
-use osd1_types::{SqlError, SqlExecutor};
+#[cfg(feature = "raft")]
+use osd1_types::SqlError;
+use osd1_types::SqlExecutor;
 
+#[cfg(feature = "raft")]
 use crate::exec::RaftExec;
+#[cfg(feature = "raft")]
 use crate::wire::{command_request, encode_result};
 
+static ANNOUNCE_URL: AtomicBool = AtomicBool::new(false);
+
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    run_with(false).await
+}
+
+/// [`run`], then write `http://ip:port/` to stdout after the listener binds.
+pub async fn run_announcing() -> Result<(), Box<dyn std::error::Error>> {
+    run_with(true).await
+}
+
+async fn run_with(announce: bool) -> Result<(), Box<dyn std::error::Error>> {
+    disable_transparent_huge_pages();
+    ANNOUNCE_URL.store(announce, Ordering::Relaxed);
     if env_nonempty("OSD1_RAFT_REMOVE").is_some() {
         return remove_from_cluster().await;
     }
@@ -34,20 +61,62 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return run_router().await;
     }
     if raft_configured() {
-        let mut node = match start_node(node_config_from_env()?).await {
-            Ok(node) => node,
-            Err(error) if error.to_string() == "removed from the raft cluster" => {
-                eprintln!("osd1 node was removed from the raft cluster");
-                return Ok(());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        node.until_stop().await;
-        node.close().await;
-        Ok(())
-    } else {
-        run_simple().await
+        return run_raft().await;
     }
+    run_simple().await
+}
+
+#[cfg(feature = "raft")]
+async fn run_raft() -> Result<(), Box<dyn std::error::Error>> {
+    let mut node = match start_node(node_config_from_env()?).await {
+        Ok(node) => node,
+        Err(error) if error.to_string() == "removed from the raft cluster" => {
+            eprintln!("osd1 node was removed from the raft cluster");
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    node.until_stop().await;
+    node.close().await;
+    Ok(())
+}
+
+#[cfg(not(feature = "raft"))]
+async fn run_raft() -> Result<(), Box<dyn std::error::Error>> {
+    Err(raft_not_in_binary())
+}
+
+#[cfg(not(feature = "raft"))]
+async fn remove_from_cluster() -> Result<(), Box<dyn std::error::Error>> {
+    Err(raft_not_in_binary())
+}
+
+#[cfg(not(feature = "raft"))]
+fn raft_not_in_binary() -> Box<dyn std::error::Error> {
+    eprintln!("this binary does not include Raft");
+    "this binary does not include Raft".into()
+}
+
+fn disable_transparent_huge_pages() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        // PR_SET_THP_DISABLE is 41. A missing call must not stop startup.
+        let _ = libc::prctl(
+            libc::PR_SET_THP_DISABLE,
+            1 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        );
+    }
+}
+
+fn announce_url(addr: &SocketAddr) {
+    if !ANNOUNCE_URL.load(Ordering::Relaxed) {
+        return;
+    }
+    println!("http://{addr}/");
+    let _ = std::io::stdout().flush();
 }
 
 async fn wait_for_shutdown() {
@@ -100,7 +169,9 @@ async fn run_simple() -> Result<(), Box<dyn std::error::Error>> {
     apply_litestream_env(&state);
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    eprintln!("{}", startup_line(&addr, &db_path, api_token.as_deref()));
+    let bound = listener.local_addr()?;
+    eprintln!("{}", startup_line(&bound, &db_path, api_token.as_deref()));
+    announce_url(&bound);
     axum::serve(listener, app)
         .with_graceful_shutdown(wait_for_shutdown())
         .await?;
@@ -108,6 +179,7 @@ async fn run_simple() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// One raft process. `bootstrap` and `join` are mutually exclusive.
+#[cfg(feature = "raft")]
 pub struct NodeConfig {
     pub node_id: u64,
     pub db_path: PathBuf,
@@ -126,6 +198,7 @@ pub struct NodeConfig {
     pub request_timeout: Option<Duration>,
 }
 
+#[cfg(feature = "raft")]
 impl NodeConfig {
     pub fn new(node_id: u64, db_path: PathBuf, secret: impl Into<String>) -> Self {
         Self {
@@ -147,6 +220,7 @@ impl NodeConfig {
     }
 }
 
+#[cfg(feature = "raft")]
 pub struct RunningNode {
     pub node_id: u64,
     pub http_addr: SocketAddr,
@@ -158,6 +232,7 @@ pub struct RunningNode {
     raft: Option<RaftNode>,
 }
 
+#[cfg(feature = "raft")]
 impl RunningNode {
     /// Waits for SIGINT, SIGTERM, or for this node to leave the membership.
     pub async fn until_stop(&mut self) {
@@ -194,6 +269,7 @@ impl RunningNode {
     }
 }
 
+#[cfg(feature = "raft")]
 impl Drop for RunningNode {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
@@ -213,6 +289,7 @@ impl Drop for RunningNode {
     }
 }
 
+#[cfg(feature = "raft")]
 pub async fn start_node(config: NodeConfig) -> Result<RunningNode, std::io::Error> {
     if config.secret.is_empty() {
         return Err(boot("raft secret is empty"));
@@ -370,6 +447,7 @@ pub async fn start_node(config: NodeConfig) -> Result<RunningNode, std::io::Erro
     let watch_node = raft_node.clone();
     let fate_node = raft_node.clone();
     let app = router(state);
+    announce_url(&http_addr);
     let (stop, mut http_stop) = tokio::sync::watch::channel(false);
     let removed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let http_task = tokio::spawn(async move {
@@ -437,6 +515,7 @@ pub async fn start_node(config: NodeConfig) -> Result<RunningNode, std::io::Erro
 /// Openraft runs this on the state-machine worker, not the raft core.
 /// Heartbeats keep moving while SQLite is busy. The SQL runs on the `osd1-sql` thread.
 /// `execute_idempotent` waits for a queue slot so a full client queue cannot drop a committed command.
+#[cfg(feature = "raft")]
 fn apply_hook(worker: Arc<SqliteWorker>) -> ApplyHook {
     Arc::new(move |command| {
         let worker = Arc::clone(&worker);
@@ -458,6 +537,7 @@ fn apply_hook(worker: Arc<SqliteWorker>) -> ApplyHook {
     })
 }
 
+#[cfg(feature = "raft")]
 fn body_horizon_hook(worker: Arc<SqliteWorker>) -> BodyHorizonHook {
     Arc::new(move |index| {
         let worker = Arc::clone(&worker);
@@ -467,6 +547,7 @@ fn body_horizon_hook(worker: Arc<SqliteWorker>) -> BodyHorizonHook {
     })
 }
 
+#[cfg(feature = "raft")]
 fn snapshot_hook(worker: Arc<SqliteWorker>) -> SnapshotHook {
     Arc::new(move |dest: PathBuf| {
         let worker = Arc::clone(&worker);
@@ -479,6 +560,7 @@ fn snapshot_hook(worker: Arc<SqliteWorker>) -> SnapshotHook {
     })
 }
 
+#[cfg(feature = "raft")]
 fn install_hook(worker: Arc<SqliteWorker>) -> InstallHook {
     Arc::new(move |bytes| {
         let worker = Arc::clone(&worker);
@@ -491,6 +573,7 @@ fn install_hook(worker: Arc<SqliteWorker>) -> InstallHook {
     })
 }
 
+#[cfg(feature = "raft")]
 fn role_gauge(role: &str) -> i64 {
     match role {
         "leader" => 1,
@@ -500,6 +583,7 @@ fn role_gauge(role: &str) -> i64 {
     }
 }
 
+#[cfg(feature = "raft")]
 pub(crate) fn sql_error(message: impl Into<String>) -> SqlError {
     SqlError::Sqlite {
         code: 1,
@@ -537,12 +621,14 @@ async fn run_router() -> Result<(), Box<dyn std::error::Error>> {
             api_token.as_deref(),
         )
     );
+    announce_url(&bound);
     axum::serve(listener, app)
         .with_graceful_shutdown(wait_for_shutdown())
         .await?;
     Ok(())
 }
 
+#[cfg(feature = "raft")]
 async fn remove_from_cluster() -> Result<(), Box<dyn std::error::Error>> {
     let id = env_nonempty("OSD1_RAFT_REMOVE")
         .ok_or_else(|| boot("OSD1_RAFT_REMOVE is required"))?
@@ -635,6 +721,7 @@ fn raft_configured() -> bool {
         || env_nonempty("OSD1_RAFT_VOTERS").is_some()
 }
 
+#[cfg(feature = "raft")]
 fn node_config_from_env() -> Result<NodeConfig, std::io::Error> {
     let from_hostname = flag_on("OSD1_NODE_ID_FROM_HOSTNAME");
     if from_hostname && env_nonempty("OSD1_NODE_ID").is_some() {
@@ -758,6 +845,7 @@ fn startup_line(addr: &SocketAddr, db_path: &str, token: Option<&str>) -> String
     )
 }
 
+#[cfg(feature = "raft")]
 fn startup_line_raft(
     addr: &SocketAddr,
     db_path: &str,
@@ -771,11 +859,13 @@ fn startup_line_raft(
     )
 }
 
+#[cfg(feature = "raft")]
 fn flag_on(name: &str) -> bool {
     matches!(env::var(name).ok().as_deref(), Some("1") | Some("true"))
 }
 
 /// Trailing `-<ordinal>` of a StatefulSet pod name. `osd1-0` is ordinal 0.
+#[cfg(any(feature = "raft", test))]
 fn ordinal_from_hostname(host: &str) -> Result<u64, std::io::Error> {
     let Some((_, suffix)) = host.rsplit_once('-') else {
         return Err(boot("HOSTNAME must end in -<ordinal>"));
@@ -787,6 +877,7 @@ fn ordinal_from_hostname(host: &str) -> Result<u64, std::io::Error> {
 
 /// Ordinal 0 keeps bootstrap and drops join. Later ordinals drop bootstrap.
 /// `voters` makes ordinals below that count voters and the rest learners.
+#[cfg(any(feature = "raft", test))]
 fn membership_for_ordinal(
     ordinal: u64,
     voters: Option<u64>,
@@ -806,6 +897,7 @@ fn membership_for_ordinal(
 }
 
 /// Address peers dial. `advertised` replaces the bound socket when that socket is not reachable.
+#[cfg(any(feature = "raft", test))]
 fn choose_advertise(
     bound: &str,
     advertised: Option<&str>,

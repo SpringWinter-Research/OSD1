@@ -817,6 +817,7 @@ name = "osd1-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "libc",
  "osd1-engine",
  "osd1-http",
  "osd1-raft",

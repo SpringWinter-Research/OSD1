@@ -8,7 +8,8 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 ENV CARGO_INCREMENTAL=0
-RUN cargo build --release -p osd1-server \
+# --no-default-features selects simple mode once osd1-server defaults to raft.
+RUN cargo build --release -p osd1-server --no-default-features \
     && mv target/release/osd1 /osd1 \
     && rm -rf target /usr/local/cargo/registry /usr/local/cargo/git
 

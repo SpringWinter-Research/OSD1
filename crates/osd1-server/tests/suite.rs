@@ -765,6 +765,231 @@ async fn create_alter_and_drop_table() {
     server.ok("DROP TABLE vec_items", None).await;
 }
 
+#[test]
+fn osd1_new_prints_a_url_and_serves_its_own_database() {
+    let dir = std::env::temp_dir().join(format!(
+        "osd1-new-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let mut hold = HeldProcesses {
+        children: Vec::new(),
+        dir: dir.clone(),
+    };
+    let first = spawn_new(&dir, &mut hold.children).expect("first osd1 new");
+    let port = announced_port(&first.url);
+    let addr = format!("127.0.0.1:{port}").parse().unwrap();
+    let (status, body) = exchange_blocking(
+        addr,
+        "POST",
+        "/accounts/a/d1/database/b/query",
+        None,
+        Some(r#"{"sql":"SELECT 1 AS n"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"n\":1"), "{body}");
+    let db_one = database_path(&first.stderr);
+    assert!(first.stderr.contains("database"), "{}", first.stderr);
+    assert!(db_one.contains("osd1.db"), "{}", first.stderr);
+
+    let second = spawn_new(&dir, &mut hold.children).expect("second osd1 new");
+    let port_two = announced_port(&second.url);
+    assert_ne!(port, port_two, "both processes bound {port}");
+    assert!(second.stderr.contains("database"), "{}", second.stderr);
+    let db_two = database_path(&second.stderr);
+    assert_ne!(db_one, db_two, "{db_one} vs {db_two}");
+    assert!(db_two.contains("osd1.db"), "{}", second.stderr);
+    drop(hold);
+}
+
+struct HeldProcesses {
+    children: Vec<std::process::Child>,
+    dir: PathBuf,
+}
+
+impl Drop for HeldProcesses {
+    fn drop(&mut self) {
+        stop_children(&mut self.children);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(not(feature = "raft"))]
+#[test]
+fn raft_env_without_the_feature_does_not_create_a_database() {
+    let dir = std::env::temp_dir().join(format!(
+        "osd1-no-raft-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let db = dir.join("osd1.db");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_osd1"));
+    cmd.current_dir(&dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    scrub_osd1(&mut cmd);
+    cmd.env("OSD1_NODE_ID", "1").env("OSD1_DB_PATH", &db);
+    let mut child = cmd.spawn().expect("spawn osd1");
+    let outcome = wait_for_exit(&mut child, Duration::from_secs(5));
+    let mut err = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        use std::io::Read;
+        let _ = stderr.read_to_string(&mut err);
+    }
+    let created = db.exists() || dir.join("data").join("osd1.db").exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    let status = outcome
+        .unwrap_or_else(|| panic!("osd1 stayed up with OSD1_NODE_ID and no raft feature\n{err}"));
+    assert!(!status.success(), "{err}");
+    assert!(err.contains("this binary does not include Raft"), "{err}");
+    assert!(!created, "osd1 created a database: {err}");
+}
+
+#[cfg(not(feature = "raft"))]
+fn wait_for_exit(
+    child: &mut std::process::Child,
+    limit: Duration,
+) -> Option<std::process::ExitStatus> {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            return Some(status);
+        }
+        if started.elapsed() > limit {
+            let _ = Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+struct Announced {
+    url: String,
+    stderr: String,
+}
+
+fn spawn_new(
+    dir: &std::path::Path,
+    children: &mut Vec<std::process::Child>,
+) -> Result<Announced, String> {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_osd1"));
+    cmd.arg("new")
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    scrub_osd1(&mut cmd);
+    let mut child = cmd.spawn().map_err(|error| error.to_string())?;
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = child.stderr.take().expect("stderr");
+    let url_rx = read_first_line(stdout);
+    let err_rx = read_first_line(stderr);
+    children.push(child);
+    let url = url_rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|_| "timed out waiting for the listen url".to_string())?;
+    let err = err_rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|_| format!("timed out waiting for stderr; stdout was {url:?}"))?;
+    if !url.trim().starts_with("http://") {
+        return Err(format!("stdout {url:?} stderr {err:?}"));
+    }
+    Ok(Announced { url, stderr: err })
+}
+
+fn read_first_line(pipe: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(pipe);
+        let mut line = String::new();
+        let _ = std::io::BufRead::read_line(&mut reader, &mut line);
+        let _ = tx.send(line);
+        let mut rest = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut reader, &mut rest);
+    });
+    rx
+}
+
+fn announced_port(line: &str) -> u16 {
+    let line = line.trim();
+    assert!(
+        line.starts_with("http://127.0.0.1:") && line.ends_with('/'),
+        "{line}"
+    );
+    let port = line
+        .trim_start_matches("http://127.0.0.1:")
+        .trim_end_matches('/');
+    assert!(port.chars().all(|ch| ch.is_ascii_digit()), "{line}");
+    let port: u16 = port.parse().unwrap_or_else(|_| panic!("{line}"));
+    assert_ne!(port, 8080, "{line}");
+    port
+}
+
+fn database_path(stderr: &str) -> String {
+    let line = stderr
+        .lines()
+        .find(|line| line.contains(" database "))
+        .unwrap_or(stderr);
+    line.split_once(" database ")
+        .map(|(_, path)| {
+            path.split(" raft ")
+                .next()
+                .unwrap_or(path)
+                .trim()
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn scrub_osd1(cmd: &mut Command) {
+    for (key, _) in std::env::vars() {
+        if key.starts_with("OSD1_") {
+            cmd.env_remove(key);
+        }
+    }
+}
+
+fn stop_children(children: &mut Vec<std::process::Child>) {
+    for child in children.iter() {
+        let _ = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        if children
+            .iter_mut()
+            .all(|child| child.try_wait().ok().flatten().is_some())
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for child in children.iter_mut() {
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 fn wait_health(port: u16) {
     let addr = format!("127.0.0.1:{port}").parse().unwrap();
     let started = std::time::Instant::now();

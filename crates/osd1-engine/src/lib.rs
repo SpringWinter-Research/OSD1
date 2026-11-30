@@ -730,6 +730,7 @@ fn prepare_connection(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
         "
         PRAGMA page_size=4096;
+        PRAGMA cache_size=-256;
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=FULL;
         PRAGMA foreign_keys=ON;
@@ -946,6 +947,7 @@ fn is_durability_pragma(name: &str) -> bool {
         "locking_mode",
         "mmap_size",
         "page_size",
+        "cache_size",
     ];
     NAMES.iter().any(|item| name.eq_ignore_ascii_case(item))
 }
@@ -2342,6 +2344,7 @@ mod tests {
             "PRAGMA locking_mode=EXCLUSIVE",
             "PRAGMA mmap_size=0",
             "PRAGMA page_size=8192",
+            "PRAGMA cache_size=10000",
         ] {
             let error = run(&worker, sql, vec![]).unwrap_err();
             assert!(
@@ -2350,6 +2353,23 @@ mod tests {
             );
         }
         run(&worker, "PRAGMA integrity_check", vec![]).unwrap();
+    }
+
+    #[test]
+    fn prepare_connection_sets_a_256_kib_page_cache() {
+        let path = temp_db("cache-size");
+        let conn = Connection::open(&path).unwrap();
+        prepare_connection(&conn).unwrap();
+        // This SQLite reports the KiB setting. -256 KiB at 4096 bytes is 64 pages.
+        let cache: i64 = conn
+            .query_row("PRAGMA cache_size", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cache, -256);
+        let page_size: i64 = conn
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(page_size, 4096);
+        assert_eq!((-cache) * 1024 / page_size, 64);
     }
 
     #[test]

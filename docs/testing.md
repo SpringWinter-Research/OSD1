@@ -86,6 +86,7 @@ node spike/sdk-compat.mjs
 ./scripts/recovery-cases.sh
 ./scripts/recovery.sh
 ./scripts/scan.sh
+./scripts/startup-budget.sh
 ```
 
 `persist.sh`, `tls-check.sh`, `recovery-cases.sh`, and `recovery.sh` all publish port 8080. Run them one at a time. `tls-check.sh` also publishes port 8443. Each of those scripts removes its compose project and volume on exit.
@@ -109,3 +110,29 @@ The host for the local runs is Darwin arm64.
 `./scripts/recovery.sh` exited 0. The restored row was `litestream-restore-ok`. `PRAGMA integrity_check` returned `ok`. Bodies are on the [backup and restore](backup-restore.md) page.
 
 `./scripts/scan.sh` exited 0. `cargo audit` 0.22.2 loaded 1409 advisories, scanned 77 crate dependencies, and exited 0 with no advisory records. Trivy (`aquasec/trivy:latest`, documentation path v0.76) scanned `osd1-osd1:latest` (Debian 12.15) and reported 225 vulnerabilities: 85 low, 103 medium, 36 high, 1 critical. That critical finding is `zlib1g` `CVE-2023-45853`, status `will_not_fix`. That scan is the recorded Debian 12.15 image. This page does not quote a scan of the distroless `latest` or `2026-11-26` image. Details are on the [security scan](security-scan.md) page.
+
+`./scripts/startup-budget.sh` ran on Linux 7.0.14-linuxkit aarch64, inside Debian 12. The clock starts at process exec and stops when `SELECT 1` returns HTTP 200. The limit is 0.100 s. On Linux the script also reads `Private_Dirty` plus `Private_Clean` from `/proc/<pid>/smaps_rollup` before that resume query. The limit is 3072 kB.
+
+The static arm64 release binary printed:
+
+```
+new 0.004239
+resume 0.001141
+408 kB
+```
+
+The script exited 0. `ldd` reported `not a dynamic executable`.
+
+The arm64 binary inside image `osd1:simple` printed:
+
+```
+new 0.005501
+resume 0.001787
+612 kB
+```
+
+The script exited 0. That binary links glibc.
+
+After one query, two processes of the static binary mapped the same file. Each process had `Private_Dirty` 476 kB and `Private_Clean` 0 kB. `Shared_Clean` was 3488 kB. Two processes of the image binary had `Private_Dirty` 728 kB and `Private_Clean` 0 kB. `Shared_Clean` was 4960 kB. One image process, after one query, had `Private_Clean` 3520 kB and `Private_Dirty` 720 kB. Those clean pages are the binary. A second process maps the same file, and the pages move to `Shared_Clean`.
+
+`docker image inspect` reported 42520037 bytes for `osd1:simple` on linux/arm64. It reported 32247229 bytes for `osd1:simple-amd64`. `docker export` of the arm64 root filesystem was 31642624 bytes. `docker export` of the amd64 root filesystem was 21414912 bytes. Each of these is under 52428800 bytes.

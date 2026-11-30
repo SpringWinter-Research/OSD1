@@ -4,7 +4,7 @@ One process owns one SQLite file. The chart runs that process as user 10001, sto
 
 Simple mode is one replica. A second replica is a second empty database, not a copy of the first. The chart rejects `replicaCount` other than 1 unless Raft is on.
 
-Raft mode runs one process per pod. Each pod has its own volume. Pod 0 bootstraps. The other pods join it. The first `raft.voters` pods vote. The default is 3. Further pods join as learners. Quorum is a majority of the voters. The process binds `0.0.0.0` and advertises `<pod>.<release>-raft.<namespace>.svc.cluster.local`, so a new pod IP is still the same peer address. That needs a server that reads `OSD1_RAFT_ADVERTISE` and `OSD1_NODE_ID_FROM_HOSTNAME`. The published tag `2026-11-26` does not include that server yet. Build the image from this tree before `raft.enabled`. Simple mode runs on `2026-11-26`.
+Raft mode runs one process per pod. Each pod has its own volume. Pod 0 bootstraps. The other pods join it. The first `raft.voters` pods vote. The default is 3. Further pods join as learners. Quorum is a majority of the voters. The process binds `0.0.0.0` and advertises `<pod>.<release>-raft.<namespace>.svc.cluster.local`, so a new pod IP is still the same peer address. That needs a server that reads `OSD1_RAFT_ADVERTISE` and `OSD1_NODE_ID_FROM_HOSTNAME`. The published tag `2026-11-30` is simple mode. A Raft variable makes that process exit. Build an image with the default features on before `raft.enabled`. Simple mode runs on `2026-11-30`.
 
 Do not scale a Raft release below `raft.voters`. A voter that disappears stays in the quorum until something runs `OSD1_RAFT_REMOVE`. This chart does not remove members.
 

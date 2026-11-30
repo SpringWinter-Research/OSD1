@@ -19,7 +19,17 @@ docker run --rm -p 8080:8080 \
   public.ecr.aws/c5l0h3s1/osd1:latest
 ```
 
-The tags `latest` and `2026-11-26` include `linux/arm64` and `linux/amd64`. The database file is `/data/osd1.db`. To build from this repo, run `docker compose -f deploy/compose.yml up -d --build`. The Helm chart is `deploy/helm/osd1`. Install steps are on the [operations](docs/operations.md) page.
+The tags `latest` and `2026-11-30` include `linux/arm64` and `linux/amd64`. This image is simple mode. A set Raft variable makes the process exit. The tag `2026-11-26` is the earlier image. The database file is `/data/osd1.db`. To build from this repo, run `docker compose -f deploy/compose.yml up -d --build`. The Helm chart is `deploy/helm/osd1`. Install steps are on the [operations](docs/operations.md) page.
+
+Download a static Linux binary from the `2026-11-30` release. `osd1-linux-arm64` is for arm64. `osd1-linux-amd64` is for x86-64.
+
+```bash
+curl -fsSL -o osd1 https://github.com/SpringWinter-Research/OSD1/releases/download/2026-11-30/osd1-linux-arm64
+chmod +x osd1
+./osd1 new
+```
+
+`osd1 new` prints one URL and stays in the foreground. The URL uses the bound loopback port.
 
 **2. Check that the server is up**
 

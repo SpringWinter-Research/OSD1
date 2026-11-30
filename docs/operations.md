@@ -7,6 +7,8 @@ description: How to start OSD1, set the environment, and start a raft cluster.
 
 The image listens on `0.0.0.0:8080`. The only database file is `/data/osd1.db`. The published runtime is distroless. It contains libc, libm, and libgcc. The image runs as user id 10001. The image health check runs `osd1 health`. Compose mounts a named volume at `/data` and sets `OSD1_API_TOKEN`. The default token is `dev-token` when the variable is unset.
 
+The `deploy/Dockerfile` release build passes `--no-default-features`. The image is simple mode. A set Raft variable makes the process exit. A Raft image needs a build that leaves the default features on. Tags `latest` and `2026-11-30` are that simple image for `linux/arm64` and `linux/amd64`. On 30 Nov 2026, `docker image inspect` reported 42520037 bytes for the arm64 image and 32247229 bytes for the amd64 image. `docker export` of the arm64 root filesystem was 31642624 bytes. `docker export` of the amd64 root filesystem was 21414912 bytes.
+
 ```bash
 docker compose -f deploy/compose.yml build
 OSD1_API_TOKEN=dev-token docker compose -f deploy/compose.yml up -d
@@ -151,7 +153,7 @@ helm install osd1 deploy/helm/osd1 \
   --set replicaCount=3
 ```
 
-Pod 0 bootstraps. The other pods join `osd1-0` through the headless Service. The process listens on `0.0.0.0` and advertises `<pod>.<release>-raft.<namespace>.svc.cluster.local`. A new pod IP does not change that name. Three voters is the default. Further replicas join as learners. Do not scale below the voter count. The chart does not call `OSD1_RAFT_REMOVE`. The image tagged `2026-11-26` does not read `OSD1_RAFT_ADVERTISE` yet. Build the image from this tree before setting `raft.enabled`. Simple mode does not need that build.
+Pod 0 bootstraps. The other pods join `osd1-0` through the headless Service. The process listens on `0.0.0.0` and advertises `<pod>.<release>-raft.<namespace>.svc.cluster.local`. A new pod IP does not change that name. Three voters is the default. Further replicas join as learners. Do not scale below the voter count. The chart does not call `OSD1_RAFT_REMOVE`. The image tagged `2026-11-26` does not read `OSD1_RAFT_ADVERTISE`. The image tagged `2026-11-30` is simple mode, so a Raft variable makes the process exit. Build an image with the default features on before setting `raft.enabled`. Simple mode can use `2026-11-30`.
 
 `/health` is the startup, readiness, and liveness probe. HTTP 200 means the process is up. In raft mode, `ready` can be false while the status stays 200. A node that is leaving returns 503.
 

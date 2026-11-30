@@ -5,7 +5,7 @@ description: Recorded cargo-audit and Trivy results. The Trivy rows are the Debi
 
 # Security scan
 
-`./scripts/scan.sh` records dependency advisories and image advisories. A finding does not fail the script. A scanner that does not run does fail the script. This page quotes the recorded run against the Debian 12.15 image `osd1-osd1:latest`. It does not quote a scan of the distroless `latest` or `2026-11-26` image. That recorded image is not clean.
+`./scripts/scan.sh` records dependency advisories and image advisories. A finding does not fail the script. A scanner that does not run does fail the script. This page quotes the recorded run against the Debian 12.15 image `osd1-osd1:latest`. It does not quote a scan of the distroless images `latest`, `2026-11-30`, or `2026-11-26`. That recorded image is not clean.
 
 ## Cargo dependencies
 

@@ -27,7 +27,7 @@ Applications already send the D1 request shape. They need one place that runs th
 
 `POST /mcp` calls the same queue. A tool builds `CREATE`, `ALTER`, or `DROP`, reads one table's columns, or passes SQL through. A SQL failure stays inside HTTP 200 and sets `isError` to true. A missing token stays HTTP 401. A node that is leaving stays HTTP 503.
 
-Simple mode never opens a raft log. Raft mode starts only when you set `OSD1_NODE_ID`, `OSD1_RAFT_LISTEN`, and `OSD1_RAFT_SECRET`. A running process does not change mode.
+Simple mode never opens a raft log. Raft mode starts only in a build that includes the `raft` feature, and only when you set `OSD1_NODE_ID`, `OSD1_RAFT_LISTEN`, and `OSD1_RAFT_SECRET`. The published binary and the image omit that feature. A Raft variable makes that process exit. A running process does not change mode.
 
 Litestream is a sidecar. It copies the leader file. It does not vote, and it does not acknowledge a commit.
 
@@ -38,6 +38,7 @@ Litestream is a sidecar. It copies the leader file. It does not vote, and it doe
 - OSD1 does not wait for the leader on every read. A read waits only when the client sends `x-osd1-min-commit-index`.
 - OSD1 does not offer an HTTP route to add or remove a member.
 - OSD1 does not change the on-disk format of SQLite.
+- OSD1 does not let a client change the page cache. Startup sets that cache to 256 KiB.
 - The D1 SDK does not send a command id. A manual retry is a second command.
 - `/metrics` does not report the size of the WAL.
 

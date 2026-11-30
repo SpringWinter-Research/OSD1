@@ -14,6 +14,8 @@ Do not scale a Raft release below `raft.voters`. A voter that disappears stays i
 helm install osd1 deploy/helm/osd1 --set auth.token=dev-token
 ```
 
+The Raft command below needs an image built with the default Cargo features. The default tag is simple mode and exits when a Raft variable is set. Pass that image with `--set image.repository` and `--set image.tag`.
+
 ```bash
 helm install osd1 deploy/helm/osd1 \
   --set auth.token=dev-token \
@@ -69,7 +71,7 @@ helm install osd1 deploy/helm/osd1 \
 | --- | --- | --- |
 | `replicaCount` | `1` | Pods. Simple mode allows only 1 |
 | `image.repository` | `public.ecr.aws/c5l0h3s1/osd1` | Image |
-| `image.tag` | `2026-11-26` | Tag. Raft mode needs the advertise support in this chart |
+| `image.tag` | `2026-11-30` | Tag. Simple mode. Raft mode needs an image built with the default Cargo features |
 | `auth.token` | empty | Bearer token. Required unless `auth.existingSecret` is set |
 | `persistence.size` | `10Gi` | Volume for `/data` |
 | `persistence.storageClass` | empty | Empty uses the cluster default |

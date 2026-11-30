@@ -19,6 +19,9 @@ OSD1 is one SQLite database behind an HTTP API that the Cloudflare TypeScript SD
 - No connection pool. One process owns one database file. Scale by running one process per database.
 - `OSD1_ROUTER=1` with `OSD1_ROUTES` (lines of `database_id http://host:port`) proxies `/query` and `/raw`. The router process does not open SQLite and does not execute `/mcp` tools. `OSD1_DATABASE_ID` pins a process to one path id. With both unset, path ids are ignored.
 - Simple mode, the default, has no clustering and never opens a Raft log.
+- Startup sets `PRAGMA cache_size=-256` before the authorizer. That is a 256 KiB page cache. A client `PRAGMA cache_size` is denied with `pragma is not allowed`.
+- `osd1 new` creates `./data/<16 hex characters>/osd1.db` mode `0700` when `OSD1_DB_PATH` is unset, binds `127.0.0.1:0` when `OSD1_HTTP_ADDR` is unset, and prints one flushed stdout line `http://<bound address>/`. Plain `osd1` keeps `127.0.0.1:8080` and `./data/osd1.db` and prints no URL. The image command stays `osd1`.
+- `osd1-server` features default to `raft`. `cargo test --workspace` builds that default. `--no-default-features` omits Raft. That binary exits before it opens a database and before it binds when any Raft variable is set, including `OSD1_HTTP_ADVERTISE` and `OSD1_NODE_ID_FROM_HOSTNAME`. Stderr says `this binary does not include Raft`. On Linux, startup calls `prctl(PR_SET_THP_DISABLE, 1)` and ignores an error.
 - The process shuts down on SIGINT and SIGTERM.
 
 ## Raft mode
@@ -54,7 +57,7 @@ The lead is the only editor of:
 | Protocol | `crates/osd1-http/**` | types, engine, server, deploy |
 | Backup | `deploy/litestream.yml`, `deploy/compose.backup.yml`, `docs/backup-restore.md`, `scripts/recovery.sh` | Rust crates |
 | Operations | `deploy/Dockerfile`, `deploy/compose.yml`, `.dockerignore`, `docs/operations.md` | Rust crates, Litestream files |
-| Testing | `tests/**`, `crates/osd1-server/tests/**`, `scripts/bench.sh`, `scripts/profiles.sh`, `scripts/persist.sh`, `scripts/recovery-cases.sh`, `scripts/tls-check.sh`, `scripts/scan.sh`, `docs/benchmark.md`, `docs/testing.md`, `docs/security-scan.md`, `docs/api-examples.md`, `spike/sdk-compat.mjs` | Production Rust, except tests |
+| Testing | `tests/**`, `crates/osd1-server/tests/**`, `scripts/bench.sh`, `scripts/profiles.sh`, `scripts/persist.sh`, `scripts/recovery-cases.sh`, `scripts/tls-check.sh`, `scripts/scan.sh`, `scripts/startup-budget.sh`, `docs/benchmark.md`, `docs/testing.md`, `docs/security-scan.md`, `docs/api-examples.md`, `spike/sdk-compat.mjs` | Production Rust, except tests |
 
 An agent that needs a new shared type stops and asks the lead. The lead changes `crates/osd1-types` and the agent rebases. Agents do not edit that crate.
 
@@ -71,4 +74,4 @@ An agent that needs a new shared type stops and asks the lead. The lead changes 
 - Docker compose serves `/query` from a volume
 - `scripts/recovery.sh` has been executed before any durability claim
 - `docs/benchmark.md` quotes a real run before any performance claim
-- `docs/testing.md` quotes a real run before claiming the profile, persistence, TLS, recovery, or scan checks
+- `docs/testing.md` quotes a real run before claiming the profile, persistence, TLS, recovery, scan, or startup-budget checks

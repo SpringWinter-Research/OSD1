@@ -4,9 +4,9 @@ replicaCount: 1
 
 image:
   repository: public.ecr.aws/c5l0h3s1/osd1
-  # Simple mode runs on this tag. Raft mode needs a rebuild that reads
-  # OSD1_RAFT_ADVERTISE and OSD1_NODE_ID_FROM_HOSTNAME.
-  tag: "2026-11-26"
+  # Simple mode. This tag exits when a Raft variable is set.
+  # Raft mode needs an image built with the default Cargo features.
+  tag: "2026-11-30"
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []

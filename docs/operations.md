@@ -5,7 +5,7 @@ description: How to start OSD1, set the environment, and start a raft cluster.
 
 # Operations
 
-The image listens on `0.0.0.0:8080`. The only database file is `/data/osd1.db`. The published runtime is distroless. It contains libc, libm, and libgcc. The image runs as user id 10001. The image health check runs `osd1 health`. Compose mounts a named volume at `/data` and sets `OSD1_API_TOKEN`. The default token is `dev-token` when the variable is unset.
+The image listens on `0.0.0.0:8080`. The only database file is `/data/osd1.db`. The published runtime is distroless. It contains libc, libm, and libgcc. The image binary needs glibc 2.34 or newer. The image runs as user id 10001. The image health check runs `osd1 health`. Compose mounts a named volume at `/data` and sets `OSD1_API_TOKEN`. The default token is `dev-token` when the variable is unset.
 
 The `deploy/Dockerfile` release build passes `--no-default-features`. The image is simple mode. A set Raft variable makes the process exit. A Raft image needs a build that leaves the default features on. Tags `latest` and `2026-11-30` are that simple image for `linux/arm64` and `linux/amd64`. On 30 Nov 2026, `docker image inspect` reported 42520037 bytes for the arm64 image and 32247229 bytes for the amd64 image. `docker export` of the arm64 root filesystem was 31642624 bytes. `docker export` of the amd64 root filesystem was 21414912 bytes.
 
@@ -54,6 +54,26 @@ Litestream is not in `deploy/compose.yml`. `deploy/compose.backup.yml` and `scri
 
 The process stops on SIGINT and on SIGTERM.
 
+## Local binary
+
+The `2026-11-30` GitHub release has two static files. `osd1-linux-arm64` is for arm64. `osd1-linux-amd64` is for x86-64. Both omit Raft. These files do not need glibc. The image binary does.
+
+```bash
+curl -fsSL -o osd1 https://github.com/SpringWinter-Research/OSD1/releases/download/2026-11-30/osd1-linux-arm64
+chmod +x osd1
+./osd1 new
+```
+
+`osd1 new` prints one stdout line, `http://127.0.0.1:<port>/`, and flushes it. The process stays in the foreground. Stderr still logs `osd1 listening on <address> database <path>`. Call `/health` and `/query` on the printed URL.
+
+When `OSD1_DB_PATH` is unset, `osd1 new` creates `./data/<16 hex characters>/` with mode `0700` and sets the database path to `osd1.db` inside it. The 16 characters come from 8 bytes of `/dev/urandom`. When `OSD1_HTTP_ADDR` is unset, the process sets it to `127.0.0.1:0` and binds a free port. A later `osd1 new` gets another directory and another port. If you set either variable, `osd1 new` keeps that value and still prints the URL.
+
+Plain `osd1` does not print a URL. It uses `127.0.0.1:8080` and `./data/osd1.db` unless you set the variables. The image command stays `osd1`, on `0.0.0.0:8080`, with `/data/osd1.db`.
+
+`cargo run -p osd1-server` includes Raft, because `raft` is a default feature. `cargo test --workspace` uses that same default. The release files and `deploy/Dockerfile` pass `--no-default-features`. On that build, any Raft variable makes the process exit before it opens a database and before it binds. Stderr says `this binary does not include Raft`. On Linux, startup disables transparent huge pages for the process and continues if that call fails.
+
+`./scripts/startup-budget.sh` times a release binary from process start until `SELECT 1` returns HTTP 200. The recorded run is on the [testing](testing.md) page.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -88,9 +108,9 @@ Do not set `OSD1_RAFT_BOOTSTRAP` and `OSD1_RAFT_JOIN` together. The process exit
 
 ## Raft mode
 
-Simple mode never opens a raft log. Leave `OSD1_NODE_ID` and every `OSD1_RAFT_*` variable unset.
+Simple mode never opens a raft log. Leave `OSD1_NODE_ID` and every `OSD1_RAFT_*` variable unset. Also leave `OSD1_HTTP_ADVERTISE` and `OSD1_NODE_ID_FROM_HOSTNAME` unset on a binary that omits Raft. Any one of those variables makes that binary exit.
 
-Raft mode starts when any of those variables is set. The process then requires `OSD1_NODE_ID`, `OSD1_RAFT_LISTEN`, `OSD1_RAFT_SECRET`, and one of `OSD1_RAFT_BOOTSTRAP=1` or `OSD1_RAFT_JOIN`. A running process stays in the mode it started in.
+Raft mode starts when any of those variables is set, and only in a build that includes the `raft` feature. The process then requires `OSD1_NODE_ID`, `OSD1_RAFT_LISTEN`, `OSD1_RAFT_SECRET`, and one of `OSD1_RAFT_BOOTSTRAP=1` or `OSD1_RAFT_JOIN`. A running process stays in the mode it started in. The commands below use `cargo run -p osd1-server`, which includes Raft.
 
 ```bash
 # First node. This bootstraps the cluster.
@@ -144,6 +164,8 @@ The chart is `deploy/helm/osd1`. Simple mode is one pod and one volume. Raft mod
 ```bash
 helm install osd1 deploy/helm/osd1 --set auth.token=dev-token
 ```
+
+The Raft command below needs an image built with the default Cargo features. The default tag is simple mode and exits when a Raft variable is set. Pass that image with `--set image.repository` and `--set image.tag`.
 
 ```bash
 helm install osd1 deploy/helm/osd1 \

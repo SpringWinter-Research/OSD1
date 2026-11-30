@@ -70,9 +70,21 @@ docker run --rm -p 8080:8080 \
   public.ecr.aws/c5l0h3s1/osd1:latest
 ```
 
-The tags `latest` and `2026-11-26` include `linux/arm64` and `linux/amd64`. The database file is `/data/osd1.db`. To build from the repo, run `docker compose -f deploy/compose.yml up -d --build`. The Helm chart is `deploy/helm/osd1`. Install steps are on the [operations](operations.md) page.
+The tags `latest` and `2026-11-30` include `linux/arm64` and `linux/amd64`. This image is simple mode. A set Raft variable makes the process exit. The tag `2026-11-26` is the earlier image. The database file is `/data/osd1.db`. To build from the repo, run `docker compose -f deploy/compose.yml up -d --build`. The Helm chart is `deploy/helm/osd1`. Install steps are on the [operations](operations.md) page.
+
+A static Linux binary is on the `2026-11-30` release. `osd1-linux-arm64` is for arm64. `osd1-linux-amd64` is for x86-64.
+
+```bash
+curl -fsSL -o osd1 https://github.com/SpringWinter-Research/OSD1/releases/download/2026-11-30/osd1-linux-arm64
+chmod +x osd1
+./osd1 new
+```
+
+`osd1 new` prints one line, `http://127.0.0.1:<port>/`. Call `/health` and `/query` on that URL. When `OSD1_DB_PATH` is unset, the file is `./data/<16 hex characters>/osd1.db` and the directory mode is `0700`. When `OSD1_HTTP_ADDR` is unset, the process binds `127.0.0.1:0`. Plain `osd1` listens on `127.0.0.1:8080` and opens `./data/osd1.db`. It prints no URL.
 
 **2. Check that the server is up**
+
+The checks below use port 8080. That is the Docker port and the plain `osd1` port. For `osd1 new`, use the URL the process printed.
 
 ```bash
 curl -sS http://127.0.0.1:8080/health
@@ -100,7 +112,7 @@ From source:
 cargo run -p osd1-server
 ```
 
-`OSD1_DB_PATH` defaults to `./data/osd1.db`. `OSD1_HTTP_ADDR` defaults to `127.0.0.1:8080`.
+That build includes Raft. `OSD1_DB_PATH` defaults to `./data/osd1.db`. `OSD1_HTTP_ADDR` defaults to `127.0.0.1:8080`. The published binary and the image omit Raft. Build them with `cargo build --release -p osd1-server --no-default-features`. The page cache is 256 KiB. A client `PRAGMA cache_size` is denied.
 
 ## Highlights
 
@@ -113,7 +125,8 @@ cargo run -p osd1-server
 - `GET /metrics` in Prometheus text format.
 - Optional raft mode. Followers serve local reads and forward writes to the leader.
 - Optional Litestream sidecar. It copies the leader file to S3.
-- Images for `linux/arm64` and `linux/amd64`.
+- Images for `linux/arm64` and `linux/amd64`. The published image is simple mode.
+- `osd1 new` opens a new database on a free loopback port and prints the URL.
 
 ## Questions
 

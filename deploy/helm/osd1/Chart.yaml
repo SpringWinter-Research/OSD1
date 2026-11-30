@@ -2,6 +2,6 @@ apiVersion: v2
 name: osd1
 description: One SQLite database file behind the OSD1 HTTP API.
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.1.1
+appVersion: "2026-11-30"
 kubeVersion: ">=1.23.0-0"

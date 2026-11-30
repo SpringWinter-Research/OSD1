@@ -32,6 +32,8 @@ Parameters use the SQLite bind API. The response envelope follows the installed 
 
 Set `OSD1_NODE_ID`, `OSD1_RAFT_LISTEN`, and `OSD1_RAFT_SECRET` to leave simple mode. One process sets `OSD1_RAFT_BOOTSTRAP=1`. A join is a learner unless you set `OSD1_RAFT_VOTER=1`. The cluster has three voters. A running process stays in the mode it started in. `OSD1_RAFT_ADVERTISE` is the host:port other nodes dial when the process binds `0.0.0.0`. The chart uses the pod DNS name. Startup commands are on the [operations](operations.md) page.
 
+`cargo build` and `cargo test --workspace` include Raft. The published binary and `deploy/Dockerfile` pass `--no-default-features`. That build exits before it opens a database and before it binds when any Raft variable is set. Stderr says `this binary does not include Raft`. On Linux, startup calls `prctl` to disable transparent huge pages for the process and continues if the call fails.
+
 Quorum is a majority of the voters. Two voters commit when both have stored the entry. Three voters commit at two. Learners replicate and serve local reads. They do not vote.
 
 A follower reads its own file and sets `served_by_primary` to false. That read can lag the leader. A client can send `x-osd1-commit-index` back as `x-osd1-min-commit-index`. This node then waits until its apply index reaches that value. The wait polls every 10 ms, in front of the SQL queue. The deadline returns HTTP 504 when the index is still behind. A read with no header uses the local file at once. The D1 SDK does not send the header. `served_by_region` stays `WNAM`.
@@ -77,6 +79,7 @@ Startup runs these statements, in order:
 
 ```sql
 PRAGMA page_size=4096;
+PRAGMA cache_size=-256;
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=FULL;
 PRAGMA foreign_keys=ON;
@@ -84,7 +87,7 @@ PRAGMA busy_timeout=0;
 PRAGMA quick_check;
 ```
 
-`quick_check` must return the string `ok`. More than one row fails the open. `page_size` applies when the database is created empty. An existing file keeps its page size. `journal_mode`, `synchronous`, and `foreign_keys` apply on every open. The authorizer is installed after this setup.
+`quick_check` must return the string `ok`. More than one row fails the open. `page_size` applies when the database is created empty. An existing file keeps its page size. `cache_size=-256` is 256 KiB. `journal_mode`, `synchronous`, `foreign_keys`, and `cache_size` apply on every open. The authorizer is installed after this setup. A client cannot change `cache_size`.
 
 The prepared-statement cache holds 32 entries. The column-name cache holds 16 entries. A schema change clears the column-name cache.
 
@@ -108,7 +111,7 @@ OSD1 itself may run `BEGIN`, `COMMIT`, `ROLLBACK`, the `osd1_applied` statements
 | `function is not allowed` | `load_extension`, `readfile`, or `writefile` |
 | `nondeterministic function is not allowed` | The raft-mode function list above |
 | `osd1_applied is reserved` | A client read or write of that table |
-| `pragma is not allowed` | `synchronous`, `journal_mode`, `wal_autocheckpoint`, `locking_mode`, `mmap_size`, or `page_size` |
+| `pragma is not allowed` | `synchronous`, `journal_mode`, `wal_autocheckpoint`, `locking_mode`, `mmap_size`, `page_size`, or `cache_size` |
 
 `table_info` and `integrity_check` stay allowed.
 

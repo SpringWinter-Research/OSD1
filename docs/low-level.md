@@ -17,7 +17,7 @@ One OS thread, named `osd1-sql`, executes SQL. Tokio worker threads never call S
 | `osd1-sql` | The only caller of SQLite on `OSD1_DB_PATH` |
 | Spawned snapshot task | Page copy through the backup API, after the Adaptor lock is released |
 
-`main` calls `osd1_server::run`. The branch order is removal, then the router, then raft mode when any raft variable is set, then simple mode.
+`osd1` calls `osd1_server::run`. `osd1 new` calls `osd1_server::run_announcing` after it fills a missing database path and a missing listen address. The branch order is removal, then the router, then raft mode when any raft variable is set, then simple mode. A build without the `raft` feature exits before it opens SQLite and before it binds. Stderr says `this binary does not include Raft`.
 
 ## Jobs
 

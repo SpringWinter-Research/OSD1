@@ -29,9 +29,11 @@ chmod +x osd1
 ./osd1 new
 ```
 
-`osd1 new` prints one URL and stays in the foreground. The URL uses the bound loopback port.
+`osd1 new` prints one line on stdout, `http://127.0.0.1:<port>/`, and stays in the foreground. Call `/health` and `/query` on that URL. When `OSD1_DB_PATH` is unset, the file is `./data/<16 hex characters>/osd1.db` and the directory mode is `0700`. When `OSD1_HTTP_ADDR` is unset, the process binds `127.0.0.1:0`. A second `osd1 new` gets another port and another directory. Set either variable to keep that value. The URL is still printed. Plain `osd1` listens on `127.0.0.1:8080`, opens `./data/osd1.db`, and prints no URL. There is no token unless you set `OSD1_API_TOKEN`.
 
 **2. Check that the server is up**
+
+The checks below use port 8080. That is the Docker port and the plain `osd1` port. For `osd1 new`, use the URL the process printed.
 
 ```bash
 curl -sS http://127.0.0.1:8080/health
@@ -59,7 +61,13 @@ From source:
 cargo run -p osd1-server
 ```
 
-That command starts simple mode. `OSD1_DB_PATH` defaults to `./data/osd1.db`. `OSD1_HTTP_ADDR` defaults to `127.0.0.1:8080`.
+That build includes Raft. `OSD1_DB_PATH` defaults to `./data/osd1.db`. `OSD1_HTTP_ADDR` defaults to `127.0.0.1:8080`. The published binary and the image omit Raft:
+
+```bash
+cargo build --release -p osd1-server --no-default-features
+```
+
+A Raft variable then makes the process exit before it opens a database. Stderr says `this binary does not include Raft`. `cargo test --workspace` keeps the Raft feature. The page cache is 256 KiB. A client `PRAGMA cache_size` is denied. Details are on the [operations](docs/operations.md) page.
 
 The manual has the status codes, the configuration, raft startup, and the recorded rates: [OSD1 documentation](https://springwinter-research.github.io/OSD1/). The same pages are in `docs/`.
 

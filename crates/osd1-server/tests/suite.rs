@@ -58,8 +58,10 @@ impl Running {
         let dir = std::env::temp_dir().join(format!("osd1-suite-{}-{n}", std::process::id()));
         let worker =
             SqliteWorker::open(dir.join("osd1.db"), capacity, "LOC").expect("open database");
+        let tokens = worker.tokens();
         let executor: Arc<dyn SqlExecutor> = Arc::new(worker);
         let mut state = AppState::new(Arc::clone(&executor), Some(token.to_string()));
+        state.tokens = tokens;
         state.max_body_bytes = max_body_bytes;
         state.request_timeout = request_timeout;
         let app = router(state);
@@ -162,15 +164,30 @@ fn exchange_blocking(
     for _ in 0..30 {
         match TcpStream::connect(addr) {
             Ok(mut stream) => {
-                stream
+                // A full listen queue can reset the socket before the server reads it.
+                if let Err(error) = stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
-                    .unwrap();
-                stream
-                    .set_write_timeout(Some(Duration::from_secs(10)))
-                    .unwrap();
-                stream.write_all(request.as_bytes()).unwrap();
+                    .and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(10))))
+                {
+                    last = error.to_string();
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
                 let mut buf = Vec::new();
-                stream.read_to_end(&mut buf).unwrap();
+                if let Err(error) = stream
+                    .write_all(request.as_bytes())
+                    .and_then(|_| stream.read_to_end(&mut buf))
+                {
+                    if error.kind() == std::io::ErrorKind::ConnectionReset
+                        || error.kind() == std::io::ErrorKind::ConnectionAborted
+                        || error.kind() == std::io::ErrorKind::BrokenPipe
+                    {
+                        last = error.to_string();
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    panic!("exchange {addr}: {error}");
+                }
                 let text = String::from_utf8_lossy(&buf).into_owned();
                 let (head, resp) = text.split_once("\r\n\r\n").unwrap_or(("", &text));
                 let status = head

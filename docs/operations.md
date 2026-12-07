@@ -100,7 +100,7 @@ Plain `osd1` does not print a URL. It uses `127.0.0.1:8080` and `./data/osd1.db`
 | --- | --- | --- |
 | `OSD1_DB_PATH` | `./data/osd1.db` | Database file. The image uses `/data/osd1.db` |
 | `OSD1_HTTP_ADDR` | `127.0.0.1:8080` | Listen address. The image uses `0.0.0.0:8080` |
-| `OSD1_API_TOKEN` | empty | Bearer token. Empty disables auth on `/query`, `/raw`, and `/mcp` |
+| `OSD1_API_TOKEN` | empty | Root bearer token. Empty leaves `/query`, `/raw`, and `/mcp` open. Token routes then return HTTP 403. Issued tokens are created from this token |
 | `OSD1_QUEUE_CAPACITY` | `64` | Requests allowed to wait |
 | `OSD1_MAX_BODY_BYTES` | 1 MiB | Largest request body |
 | `OSD1_MAX_RESPONSE_BYTES` | 1 MiB | Largest success JSON |
@@ -160,7 +160,7 @@ The bootstrap process is the first leader. A joined node is a learner unless you
 
 On a new bootstrap or a new join, OSD1 waits up to 5 seconds for a follower, leader, or learner role. A timeout fails startup. On a restart, that timeout does not fail startup. The process still opens HTTP.
 
-Clients call `/query`, `/raw`, and `/mcp` on any node that owns the database. The router process does not execute `/mcp` tools. Quorum, local reads, and removal behavior are on the [architecture](architecture.md) page.
+Clients call `/query`, `/raw`, `/mcp`, `/session`, and `/tokens` on any node that owns the database. The router process does not execute `/mcp` tools. It does forward `/session` and `/tokens`. Quorum, local reads, and removal behavior are on the [architecture](architecture.md) page.
 
 Restart a process with the same node id, the same `OSD1_DB_PATH`, and the same raft address other nodes dial. That address is `OSD1_RAFT_ADVERTISE` when it is set, and otherwise the bound `OSD1_RAFT_LISTEN`. An existing raft directory skips bootstrap and join. Bind every voter again before you expect a new write. One voter cannot form a majority. The process stays up until the other voters return.
 
@@ -179,7 +179,7 @@ The caller exits after the call. The removed node returns HTTP 503, finishes acc
 
 ## Kubernetes
 
-The chart is `deploy/helm/osd1`. Simple mode is one pod and one volume. Raft mode is one pod per replica. Each pod has its own volume and its own database file. The client Service sends `/query`, `/raw`, and `/mcp` to any ready pod.
+The chart is `deploy/helm/osd1`. Simple mode is one pod and one volume. Raft mode is one pod per replica. Each pod has its own volume and its own database file. The client Service sends `/query`, `/raw`, `/mcp`, `/session`, and `/tokens` to any ready pod.
 
 ```bash
 helm install osd1 deploy/helm/osd1 --set auth.token=dev-token

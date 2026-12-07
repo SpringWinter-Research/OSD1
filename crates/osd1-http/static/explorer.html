@@ -1742,11 +1742,13 @@
       <div class="mr-auto flex items-center gap-2">
         <span class="text-base font-semibold tracking-tight">OSD1</span>
       </div>
+      <span id="role-badge" data-slot="badge" data-variant="outline" class="inline-flex w-fit shrink-0 items-center justify-center rounded-full border border-border px-2 py-0.5 text-xs font-medium whitespace-nowrap text-foreground" hidden></span>
       <span id="badge" data-slot="badge" data-variant="outline" class="inline-flex w-fit shrink-0 items-center justify-center rounded-full border border-border px-2 py-0.5 text-xs font-medium whitespace-nowrap text-foreground" hidden></span>
       <div data-slot="tabs" data-orientation="horizontal" class="group/tabs">
         <div data-slot="tabs-list" data-variant="default" role="tablist" class="group/tabs-list inline-flex h-9 w-fit items-center justify-center rounded-lg bg-muted p-[3px] text-muted-foreground">
           <button type="button" id="graph-tab" data-slot="tabs-trigger" data-state="inactive" role="tab" class="relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-sm font-medium whitespace-nowrap text-foreground/60 transition-all hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm dark:text-muted-foreground dark:hover:text-foreground dark:data-[state=active]:border-input dark:data-[state=active]:bg-input/30 dark:data-[state=active]:text-foreground">Graph</button>
           <button type="button" id="sql-tab" data-slot="tabs-trigger" data-state="inactive" role="tab" class="relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-sm font-medium whitespace-nowrap text-foreground/60 transition-all hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm dark:text-muted-foreground dark:hover:text-foreground dark:data-[state=active]:border-input dark:data-[state=active]:bg-input/30 dark:data-[state=active]:text-foreground">SQL</button>
+          <button type="button" id="tokens-tab" data-slot="tabs-trigger" data-state="inactive" role="tab" hidden class="relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-sm font-medium whitespace-nowrap text-foreground/60 transition-all hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm dark:text-muted-foreground dark:hover:text-foreground dark:data-[state=active]:border-input dark:data-[state=active]:bg-input/30 dark:data-[state=active]:text-foreground">Tokens</button>
         </div>
       </div>
       <button type="button" id="sign-out" data-slot="button" data-variant="ghost" data-size="default" class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium whitespace-nowrap transition-all outline-none hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 dark:hover:bg-accent/50">Sign out</button>
@@ -1843,6 +1845,36 @@
             </div>
           </form>
           <div id="sql-results" class="mt-6"></div>
+        </div>
+
+        <div id="panel-tokens" class="max-w-2xl" hidden>
+          <h2 class="text-2xl font-semibold tracking-tight">API tokens</h2>
+          <p class="mt-2 text-sm text-muted-foreground">The root token is set on the server. A token created here is shown once.</p>
+          <form id="token-form" class="mt-6 grid gap-4">
+            <div class="grid gap-2">
+              <label data-slot="label" class="flex items-center gap-2 text-sm leading-none font-medium select-none" for="token-name">Name</label>
+              <input id="token-name" data-slot="input" autocomplete="off" spellcheck="false" maxlength="64" class="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none selection:bg-primary selection:text-primary-foreground placeholder:text-muted-foreground disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50">
+            </div>
+            <div class="grid gap-2">
+              <label data-slot="label" class="flex items-center gap-2 text-sm leading-none font-medium select-none" for="token-role">Role</label>
+              <select id="token-role" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30">
+                <option value="read">read — queries</option>
+                <option value="write">write — queries and row changes</option>
+                <option value="admin">admin — schema and tokens</option>
+              </select>
+            </div>
+            <div>
+              <button data-slot="button" data-variant="default" data-size="default" class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium whitespace-nowrap text-primary-foreground transition-all outline-none hover:bg-primary/90 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50" type="submit">Create token</button>
+            </div>
+          </form>
+          <div id="token-secret" class="mt-6 grid gap-2" hidden>
+            <p class="text-sm text-muted-foreground">Copy this token now. It is not shown again.</p>
+            <div class="flex flex-wrap items-center gap-2">
+              <input id="token-secret-value" readonly spellcheck="false" class="h-9 min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-1 font-mono text-sm shadow-xs outline-none dark:bg-input/30">
+              <button type="button" id="token-copy" data-slot="button" data-variant="outline" data-size="default" class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-md border bg-background px-4 py-2 text-sm font-medium whitespace-nowrap shadow-xs transition-all outline-none hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 dark:border-input dark:bg-input/30 dark:hover:bg-input/50">Copy</button>
+            </div>
+          </div>
+          <div id="token-list" class="mt-8 grid gap-2"></div>
         </div>
 
         <div id="panel-graph" class="min-h-full flex-1" hidden>
@@ -1944,21 +1976,28 @@
   <script>
     // /raw keeps SQL column order. /query objects sort keys alphabetically.
     const RAW = "/accounts/local/d1/database/local/raw";
+    const SESSION = "/accounts/local/d1/database/local/session";
+    const TOKENS = "/accounts/local/d1/database/local/tokens";
     const PAGE = 100;
     const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
     // SQLite accepts any type name. This matches a type-name: words, then an optional length.
     const TYPE_NAME = /^[A-Za-z_][A-Za-z0-9_]*(?:\s+[A-Za-z_][A-Za-z0-9_]*){0,5}(?:\(\s*\d+\s*(?:,\s*\d+\s*)?\))?$/;
-    const CATALOG = "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name";
+    const CATALOG = "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' AND name NOT IN ('osd1_applied','osd1_tokens') ORDER BY type, name";
     const GRAPH_SQL =
       "SELECT m.name, i.cid, i.name, i.type, i.pk, i.dflt_value FROM sqlite_master AS m " +
       "JOIN pragma_table_info(m.name) AS i WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' " +
+      "AND m.name NOT IN ('osd1_applied','osd1_tokens') " +
       "ORDER BY m.name, i.cid; " +
       "SELECT m.name, f.id, f.seq, f.\"from\", f.\"table\", f.\"to\", f.on_update, f.on_delete " +
       "FROM sqlite_master AS m JOIN pragma_foreign_key_list(m.name) AS f " +
-      "WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' ORDER BY m.name, f.id, f.seq";
+      "WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND m.name NOT IN ('osd1_applied','osd1_tokens') ORDER BY m.name, f.id, f.seq";
 
     const state = {
       token: "",
+      role: "open",
+      manageTokens: false,
+      issued: [],
+      createdId: null,
       busy: false,
       tables: [],
       selected: null,
@@ -2409,6 +2448,127 @@
       return statements;
     }
 
+    function canSchema() {
+      return state.role === "open" || state.role === "root" || state.role === "admin";
+    }
+
+    function canWriteRows() {
+      return canSchema() || state.role === "write";
+    }
+
+    function applyAccess() {
+      document.getElementById("tokens-tab").hidden = !state.manageTokens;
+      document.getElementById("new-table").hidden = !canSchema();
+      document.getElementById("new-index").hidden = !canSchema();
+      document.getElementById("drop").hidden = !canSchema();
+      const role = document.getElementById("role-badge");
+      if (!state.role || state.role === "open") {
+        role.hidden = true;
+        role.textContent = "";
+      } else {
+        role.hidden = false;
+        role.textContent = state.role;
+      }
+      if (!state.manageTokens && state.mode === "tokens") setMode("empty");
+    }
+
+    function hideSecret() {
+      state.createdId = null;
+      const box = document.getElementById("token-secret");
+      box.hidden = true;
+      document.getElementById("token-secret-value").value = "";
+    }
+
+    async function api(method, url, body) {
+      const headers = {};
+      if (state.token) headers.Authorization = "Bearer " + state.token;
+      if (body !== undefined) headers["content-type"] = "application/json";
+      let response;
+      try {
+        response = await fetch(url, {
+          method: method,
+          headers: headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+      } catch (err) {
+        const failure = new Error("Could not reach the server.");
+        failure.cause = err;
+        throw failure;
+      }
+      const text = await response.text();
+      let parsed = null;
+      if (text) {
+        try { parsed = JSON.parse(text); } catch (err) { parsed = null; }
+      }
+      if (response.status === 401) {
+        const failure = new Error("That token was rejected.");
+        failure.status = 401;
+        throw failure;
+      }
+      if (!response.ok || (parsed && parsed.success === false)) {
+        const apiMessage = parsed && parsed.errors && parsed.errors[0] && parsed.errors[0].message;
+        const failure = new Error(apiMessage || ("Request failed (" + response.status + ")."));
+        failure.status = response.status;
+        throw failure;
+      }
+      return parsed || {};
+    }
+
+    async function loadSession() {
+      const body = await api("GET", SESSION);
+      state.role = body.role ? String(body.role) : "open";
+      state.manageTokens = body.manage_tokens === true;
+      applyAccess();
+    }
+
+    function renderTokens() {
+      const list = document.getElementById("token-list");
+      list.replaceChildren();
+      if (!state.issued.length) {
+        const empty = document.createElement("p");
+        empty.className = "text-sm text-muted-foreground";
+        empty.textContent = "No issued tokens.";
+        list.append(empty);
+        return;
+      }
+      state.issued.forEach(function (token) {
+        const row = document.createElement("div");
+        row.className = "flex flex-wrap items-center gap-2 rounded-md border px-3 py-2";
+        const name = document.createElement("span");
+        name.className = "min-w-0 flex-1 truncate font-medium";
+        name.textContent = token.name;
+        const role = document.createElement("span");
+        role.dataset.slot = "badge";
+        role.dataset.variant = "outline";
+        role.className = BADGE_OUTLINE;
+        role.textContent = token.role;
+        const when = document.createElement("span");
+        when.className = "text-xs text-muted-foreground";
+        const created = Number(token.created_at);
+        when.textContent = Number.isFinite(created) && created > 0 ? new Date(created).toLocaleString() : "";
+        const revoke = document.createElement("button");
+        revoke.type = "button";
+        revoke.className = buttonClass("destructive", "sm");
+        revoke.textContent = "Revoke";
+        revoke.addEventListener("click", function () {
+          if (!window.confirm("Revoke " + token.name + "?")) return;
+          withBusy(async function () {
+            await api("DELETE", TOKENS + "/" + token.id);
+            if (state.createdId === token.id) hideSecret();
+            await loadTokens();
+          });
+        });
+        row.append(name, role, when, revoke);
+        list.append(row);
+      });
+    }
+
+    async function loadTokens() {
+      const body = await api("GET", TOKENS);
+      state.issued = Array.isArray(body.tokens) ? body.tokens : [];
+      renderTokens();
+    }
+
     function quoteIdent(name) {
       return '"' + String(name).replaceAll('"', '""') + '"';
     }
@@ -2592,7 +2752,7 @@
         button.dataset.size = "default";
         button.className = MENU_BUTTON;
         button.setAttribute("data-name", table.name);
-        const active = table.name === state.selected && state.mode !== "create" && state.mode !== "index" && state.mode !== "sql" && state.mode !== "graph";
+        const active = table.name === state.selected && state.mode !== "create" && state.mode !== "index" && state.mode !== "sql" && state.mode !== "graph" && state.mode !== "tokens";
         button.dataset.active = active ? "true" : "false";
         if (active) button.setAttribute("aria-current", "true");
         const name = document.createElement("span");
@@ -2621,12 +2781,14 @@
       document.getElementById("panel-index").hidden = mode !== "index";
       document.getElementById("panel-table").hidden = mode !== "rows" && mode !== "structure";
       document.getElementById("panel-sql").hidden = mode !== "sql";
+      document.getElementById("panel-tokens").hidden = mode !== "tokens";
       document.getElementById("panel-graph").hidden = mode !== "graph";
       document.getElementById("grid-wrap").hidden = mode !== "rows";
       document.getElementById("pager").hidden = mode !== "rows";
-      document.getElementById("insert-form").hidden = mode !== "rows" || !isTable;
+      document.getElementById("insert-form").hidden = mode !== "rows" || !isTable || !canWriteRows();
       document.getElementById("structure").hidden = mode !== "structure";
       document.getElementById("sql-tab").setAttribute("data-state", mode === "sql" ? "active" : "inactive");
+      document.getElementById("tokens-tab").setAttribute("data-state", mode === "tokens" ? "active" : "inactive");
       document.getElementById("graph-tab").setAttribute("data-state", mode === "graph" ? "active" : "inactive");
       document.getElementById("show-rows").setAttribute("data-state", mode === "rows" ? "active" : "inactive");
       document.getElementById("show-structure").setAttribute("data-state", mode === "structure" ? "active" : "inactive");
@@ -3420,6 +3582,7 @@
       state.token = document.getElementById("token").value;
       withBusy(async function () {
         await raw("SELECT 1", []);
+        await loadSession();
         storageSet("osd1.signedIn", "1");
         storageSet("osd1.token", state.token);
         showApp();
@@ -3432,7 +3595,12 @@
       storageRemove("osd1.signedIn");
       storageRemove("osd1.token");
       state.token = "";
+      state.role = "open";
+      state.manageTokens = false;
+      state.issued = [];
       state.primary = null;
+      hideSecret();
+      applyAccess();
       document.getElementById("token").value = "";
       showLogin();
     });
@@ -3605,6 +3773,47 @@
       });
     });
 
+    document.getElementById("tokens-tab").addEventListener("click", function () {
+      withBusy(async function () {
+        setMode("tokens");
+        await loadTokens();
+      });
+    });
+
+    document.getElementById("token-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      withBusy(async function () {
+        const name = document.getElementById("token-name").value.trim();
+        const role = document.getElementById("token-role").value;
+        const created = await api("POST", TOKENS, { name: name, role: role });
+        state.createdId = created.id;
+        const box = document.getElementById("token-secret");
+        box.hidden = false;
+        document.getElementById("token-secret-value").value = created.token || "";
+        document.getElementById("token-name").value = "";
+        await loadTokens();
+      });
+    });
+
+    document.getElementById("token-copy").addEventListener("click", function () {
+      const input = document.getElementById("token-secret-value");
+      const value = input.value;
+      const button = document.getElementById("token-copy");
+      function copied() {
+        button.textContent = "Copied";
+        setTimeout(function () { button.textContent = "Copy"; }, 1500);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(value).then(copied, function () {
+          input.focus();
+          input.select();
+        });
+        return;
+      }
+      input.focus();
+      input.select();
+    });
+
     document.addEventListener("click", function (event) {
       closePickers();
       closeTypeMenus(event.target.closest("[data-slot='combobox']"));
@@ -3643,6 +3852,7 @@
       state.token = document.getElementById("token").value;
       withBusy(async function () {
         await raw("SELECT 1", []);
+        await loadSession();
         showApp();
         await loadTables();
         setMode("empty");

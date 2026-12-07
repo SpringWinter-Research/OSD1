@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 const APPLIED_BODY_HOLD: Duration = Duration::from_secs(3);
 
 use osd1_types::{
-    EnqueueResult, SqlError, SqlExecutor, SqlRequest, SqlResponse, SqlValue, StatementMeta,
-    StatementResult, SERVED_BY_REGION,
+    EnqueueResult, IssuedToken, SqlAccess, SqlError, SqlExecutor, SqlRequest, SqlResponse,
+    SqlValue, StatementMeta, StatementResult, TokenDirectory, TokenRole, SERVED_BY_REGION,
 };
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::{Value as SqliteValue, ValueRef};
@@ -90,6 +90,8 @@ pub struct SqliteWorker {
     deny_nondeterministic: Arc<AtomicBool>,
     /// Bumped when the flag changes. Cached statements skip the authorizer.
     auth_generation: Arc<AtomicUsize>,
+    /// Issued API tokens. HTTP reads this. This thread replaces it after a commit.
+    tokens: Arc<TokenDirectory>,
 }
 
 impl SqliteWorker {
@@ -129,6 +131,8 @@ impl SqliteWorker {
         let deny_nondeterministic_worker = Arc::clone(&deny_nondeterministic);
         let auth_generation = Arc::new(AtomicUsize::new(0));
         let auth_generation_worker = Arc::clone(&auth_generation);
+        let tokens = Arc::new(TokenDirectory::new());
+        let tokens_worker = Arc::clone(&tokens);
         let handle = thread::Builder::new()
             .name("osd1-sql".to_string())
             .spawn(move || {
@@ -141,6 +145,7 @@ impl SqliteWorker {
                     inflight_worker,
                     deny_nondeterministic_worker,
                     auth_generation_worker,
+                    tokens_worker,
                 )
             })
             .map_err(open_error)?;
@@ -152,6 +157,7 @@ impl SqliteWorker {
                 capacity,
                 deny_nondeterministic,
                 auth_generation,
+                tokens,
             }),
             Ok(Err(error)) => {
                 let _ = handle.join();
@@ -369,6 +375,11 @@ impl SqliteWorker {
         }
     }
 
+    /// Issued tokens loaded from `osd1_tokens`. The same map the HTTP layer reads.
+    pub fn tokens(&self) -> Arc<TokenDirectory> {
+        Arc::clone(&self.tokens)
+    }
+
     /// Reject nondeterministic SQLite functions when `enabled`.
     /// Off by default. `last_insert_rowid` stays allowed.
     pub fn deny_nondeterministic(&self, enabled: bool) {
@@ -472,6 +483,7 @@ fn worker_main(
     inflight: Arc<AtomicUsize>,
     deny_nondeterministic: Arc<AtomicBool>,
     auth_generation: Arc<AtomicUsize>,
+    tokens: Arc<TokenDirectory>,
 ) {
     let mut conn = match Connection::open(&path) {
         Ok(conn) => conn,
@@ -489,14 +501,25 @@ fn worker_main(
     let internal = Arc::new(AtomicBool::new(false));
     let schema_changed = Arc::new(AtomicBool::new(false));
     let deny_code = Arc::new(AtomicU8::new(DENY_NONE));
+    let access = Arc::new(AtomicU8::new(SqlAccess::Full.code()));
+    let tokens_dirty = Arc::new(AtomicBool::new(false));
     if let Err(error) = install_authorizer(
         &conn,
         Arc::clone(&internal),
         Arc::clone(&schema_changed),
         Arc::clone(&deny_code),
         Arc::clone(&deny_nondeterministic),
+        Arc::clone(&access),
+        Arc::clone(&tokens_dirty),
     ) {
         let _ = ready.send(Err(error));
+        return;
+    }
+    if let Err(error) = load_token_directory(&conn, &internal, &tokens) {
+        let _ = ready.send(Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+            Some(error.to_string()),
+        )));
         return;
     }
     install_progress(&conn);
@@ -512,6 +535,8 @@ fn worker_main(
     let mut column_cache = ColumnCache::new();
     let mut poisoned = false;
     let mut seen_auth = 0usize;
+    let mut seen_access = SqlAccess::Full.code();
+    let mut seen_internal = false;
     let mut applied_at: HashMap<u64, Instant> = HashMap::new();
     loop {
         let job = match rx.recv() {
@@ -532,6 +557,17 @@ fn worker_main(
         }
         match job {
             Job::Execute { request, reply } => {
+                if !poisoned {
+                    begin_sql(
+                        &conn,
+                        &mut seen_access,
+                        &mut seen_internal,
+                        &access,
+                        &internal,
+                        &tokens_dirty,
+                        &request,
+                    );
+                }
                 let deadline = request.deadline;
                 let result = if poisoned {
                     Err(SqlError::TransactionLeftOpen)
@@ -551,6 +587,11 @@ fn worker_main(
                         )
                     })
                 };
+                if result.is_ok() {
+                    publish_tokens(&conn, &internal, &tokens_dirty, &tokens);
+                } else {
+                    tokens_dirty.store(false, Ordering::Relaxed);
+                }
                 if matches!(result, Err(SqlError::TransactionLeftOpen)) {
                     poisoned = true;
                 }
@@ -558,15 +599,39 @@ fn worker_main(
                 let _ = reply.send(result);
             }
             Job::Writes { request, reply } => {
+                if !poisoned {
+                    begin_sql(
+                        &conn,
+                        &mut seen_access,
+                        &mut seen_internal,
+                        &access,
+                        &internal,
+                        &tokens_dirty,
+                        &request,
+                    );
+                }
                 let result = if poisoned {
                     Err(SqlError::TransactionLeftOpen)
                 } else {
                     request_writes(&conn, &request, &schema_changed, &deny_code)
                 };
+                // Prepare can mark the token table. Nothing committed.
+                tokens_dirty.store(false, Ordering::Relaxed);
                 drop(guard);
                 let _ = reply.send(result);
             }
             Job::Read { request, reply } => {
+                if !poisoned {
+                    begin_sql(
+                        &conn,
+                        &mut seen_access,
+                        &mut seen_internal,
+                        &access,
+                        &internal,
+                        &tokens_dirty,
+                        &request,
+                    );
+                }
                 let deadline = request.deadline;
                 let result = if poisoned {
                     Err(SqlError::TransactionLeftOpen)
@@ -584,6 +649,7 @@ fn worker_main(
                         )
                     })
                 };
+                tokens_dirty.store(false, Ordering::Relaxed);
                 drop(guard);
                 let _ = reply.send(result);
             }
@@ -594,6 +660,17 @@ fn worker_main(
                 request,
                 reply,
             } => {
+                if !poisoned {
+                    begin_sql(
+                        &conn,
+                        &mut seen_access,
+                        &mut seen_internal,
+                        &access,
+                        &internal,
+                        &tokens_dirty,
+                        &request,
+                    );
+                }
                 let deadline = request.deadline;
                 let result = if poisoned {
                     Err(SqlError::TransactionLeftOpen)
@@ -617,6 +694,11 @@ fn worker_main(
                         )
                     })
                 };
+                if result.is_ok() {
+                    publish_tokens(&conn, &internal, &tokens_dirty, &tokens);
+                } else {
+                    tokens_dirty.store(false, Ordering::Relaxed);
+                }
                 if matches!(result, Err(SqlError::TransactionLeftOpen)) {
                     poisoned = true;
                 }
@@ -658,6 +740,8 @@ fn worker_main(
                             &schema_changed,
                             &deny_code,
                             &deny_nondeterministic,
+                            &access,
+                            &tokens_dirty,
                         ) {
                             Ok(opened) => {
                                 conn = opened;
@@ -666,7 +750,15 @@ fn worker_main(
                                 size_after =
                                     fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
                                 poisoned = false;
-                                Ok(())
+                                seen_access = SqlAccess::Full.code();
+                                seen_internal = false;
+                                match load_token_directory(&conn, &internal, &tokens) {
+                                    Ok(()) => Ok(()),
+                                    Err(error) => {
+                                        tokens.replace(Vec::new());
+                                        Err(error)
+                                    }
+                                }
                             }
                             Err(error) => {
                                 poisoned = true;
@@ -680,6 +772,8 @@ fn worker_main(
                                 &schema_changed,
                                 &deny_code,
                                 &deny_nondeterministic,
+                                &access,
+                                &tokens_dirty,
                             ) {
                                 conn = opened;
                             } else {
@@ -822,7 +916,10 @@ const DENY_FUNCTION: u8 = 6;
 const DENY_NONDETERMINISTIC: u8 = 7;
 const DENY_APPLIED: u8 = 8;
 const DENY_DURABILITY: u8 = 9;
+const DENY_ROLE: u8 = 10;
+const DENY_TOKENS: u8 = 11;
 const APPLIED_TABLE: &str = "osd1_applied";
+const TOKEN_TABLE: &str = "osd1_tokens";
 
 fn install_authorizer(
     conn: &Connection,
@@ -830,20 +927,30 @@ fn install_authorizer(
     schema_changed: Arc<AtomicBool>,
     deny_code: Arc<AtomicU8>,
     deny_nondeterministic: Arc<AtomicBool>,
+    access: Arc<AtomicU8>,
+    tokens_dirty: Arc<AtomicBool>,
 ) -> Result<(), rusqlite::Error> {
     // The callback runs on this thread. `internal`, `schema_changed`, and
     // `deny_code` stay on this thread, so Relaxed is enough.
     // `deny_nondeterministic` is stored from other threads.
+    // `access` is stored on this thread before each request.
     conn.authorizer(Some(move |context: AuthContext<'_>| {
         if is_schema_action(&context.action) {
             schema_changed.store(true, Ordering::Relaxed);
         }
+        let internal_now = internal.load(Ordering::Relaxed);
         match deny_context(
             &context,
-            internal.load(Ordering::Relaxed),
+            internal_now,
             deny_nondeterministic.load(Ordering::Acquire),
+            access.load(Ordering::Relaxed),
         ) {
-            DENY_NONE => Authorization::Allow,
+            DENY_NONE => {
+                if internal_now && writes_token_table(&context.action) {
+                    tokens_dirty.store(true, Ordering::Relaxed);
+                }
+                Authorization::Allow
+            }
             code => {
                 deny_code.store(code, Ordering::Relaxed);
                 Authorization::Deny
@@ -876,9 +983,21 @@ fn is_schema_action(action: &AuthAction<'_>) -> bool {
     )
 }
 
-fn deny_context(context: &AuthContext<'_>, internal: bool, deny_nondeterministic: bool) -> u8 {
-    if !internal && touches_applied_table(&context.action) {
-        return DENY_APPLIED;
+fn deny_context(
+    context: &AuthContext<'_>,
+    internal: bool,
+    deny_nondeterministic: bool,
+    access: u8,
+) -> u8 {
+    if !internal {
+        if let Some(name) = reserved_table(&context.action) {
+            if name.eq_ignore_ascii_case(TOKEN_TABLE) {
+                return DENY_TOKENS;
+            }
+            if name.eq_ignore_ascii_case(APPLIED_TABLE) {
+                return DENY_APPLIED;
+            }
+        }
     }
     // DROP COLUMN stores the column name in the database-name slot.
     // The database name for ALTER TABLE is on the action.
@@ -892,7 +1011,7 @@ fn deny_context(context: &AuthContext<'_>, internal: bool, deny_nondeterministic
         }
     }
     let action = &context.action;
-    match action {
+    let code = match action {
         AuthAction::Attach { .. } => DENY_ATTACH,
         AuthAction::Detach { .. } => DENY_DETACH,
         AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } if !internal => {
@@ -921,7 +1040,14 @@ fn deny_context(context: &AuthContext<'_>, internal: bool, deny_nondeterministic
             DENY_OTHER_DB
         }
         _ => DENY_NONE,
+    };
+    if code != DENY_NONE {
+        return code;
     }
+    if role_denies(action, access, internal) {
+        return DENY_ROLE;
+    }
+    DENY_NONE
 }
 
 fn deny_message(code: u8) -> &'static str {
@@ -935,8 +1061,53 @@ fn deny_message(code: u8) -> &'static str {
         DENY_NONDETERMINISTIC => "nondeterministic function is not allowed",
         DENY_APPLIED => "osd1_applied is reserved",
         DENY_DURABILITY => "pragma is not allowed",
+        DENY_ROLE => "role does not allow this statement",
+        DENY_TOKENS => "osd1_tokens is reserved",
         _ => "not authorized",
     }
+}
+
+fn role_denies(action: &AuthAction<'_>, access: u8, internal: bool) -> bool {
+    // BEGIN, COMMIT, and token-table SQL run with the internal flag set.
+    // The caller's role applies only to the statement they sent.
+    if internal || access == SqlAccess::Full.code() {
+        return false;
+    }
+    match action {
+        AuthAction::Read { .. }
+        | AuthAction::Select
+        | AuthAction::Function { .. }
+        | AuthAction::Recursive => false,
+        AuthAction::Pragma { pragma_name, .. } if is_read_pragma(pragma_name) => false,
+        AuthAction::Insert { .. } | AuthAction::Update { .. } | AuthAction::Delete { .. }
+            if access == SqlAccess::Write.code() =>
+        {
+            false
+        }
+        _ => true,
+    }
+}
+
+fn is_read_pragma(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "table_info",
+        "table_xinfo",
+        "index_list",
+        "index_info",
+        "index_xinfo",
+        "foreign_key_list",
+        "foreign_key_check",
+        "database_list",
+        "table_list",
+        "collation_list",
+        "function_list",
+        "module_list",
+        "compile_options",
+        "integrity_check",
+        "quick_check",
+        "data_version",
+    ];
+    NAMES.iter().any(|item| name.eq_ignore_ascii_case(item))
 }
 
 fn is_durability_pragma(name: &str) -> bool {
@@ -952,7 +1123,7 @@ fn is_durability_pragma(name: &str) -> bool {
     NAMES.iter().any(|item| name.eq_ignore_ascii_case(item))
 }
 
-fn touches_applied_table(action: &AuthAction<'_>) -> bool {
+fn reserved_table<'a>(action: &AuthAction<'a>) -> Option<&'a str> {
     let name = match action {
         AuthAction::Read { table_name, .. }
         | AuthAction::Insert { table_name, .. }
@@ -960,10 +1131,138 @@ fn touches_applied_table(action: &AuthAction<'_>) -> bool {
         | AuthAction::Delete { table_name, .. }
         | AuthAction::DropTable { table_name, .. }
         | AuthAction::AlterTable { table_name, .. }
-        | AuthAction::CreateIndex { table_name, .. } => table_name,
+        | AuthAction::CreateIndex { table_name, .. }
+        | AuthAction::CreateTable { table_name } => table_name,
+        _ => return None,
+    };
+    if name.eq_ignore_ascii_case(APPLIED_TABLE) || name.eq_ignore_ascii_case(TOKEN_TABLE) {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+fn writes_token_table(action: &AuthAction<'_>) -> bool {
+    let name = match action {
+        AuthAction::Insert { table_name, .. }
+        | AuthAction::Update { table_name, .. }
+        | AuthAction::Delete { table_name, .. }
+        | AuthAction::DropTable { table_name, .. }
+        | AuthAction::CreateTable { table_name } => table_name,
         _ => return false,
     };
-    name.eq_ignore_ascii_case(APPLIED_TABLE)
+    name.eq_ignore_ascii_case(TOKEN_TABLE)
+}
+
+fn begin_sql(
+    conn: &Connection,
+    seen_access: &mut u8,
+    seen_internal: &mut bool,
+    access: &AtomicU8,
+    internal: &AtomicBool,
+    tokens_dirty: &AtomicBool,
+    request: &SqlRequest,
+) {
+    let next_access = request.access.code();
+    let next_internal = request.internal;
+    // prepare_cached skips the authorizer. A different role must compile again.
+    if *seen_access != next_access || *seen_internal != next_internal {
+        conn.flush_prepared_statement_cache();
+        *seen_access = next_access;
+        *seen_internal = next_internal;
+    }
+    access.store(next_access, Ordering::Relaxed);
+    internal.store(next_internal, Ordering::Relaxed);
+    tokens_dirty.store(false, Ordering::Relaxed);
+}
+
+fn publish_tokens(
+    conn: &Connection,
+    internal: &AtomicBool,
+    tokens_dirty: &AtomicBool,
+    tokens: &TokenDirectory,
+) {
+    if !tokens_dirty.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    if load_token_directory(conn, internal, tokens).is_err() {
+        tokens.replace(Vec::new());
+    }
+}
+
+fn load_token_directory(
+    conn: &Connection,
+    internal: &AtomicBool,
+    tokens: &TokenDirectory,
+) -> Result<(), SqlError> {
+    let exists = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'osd1_tokens'")
+        .and_then(|mut statement| statement.exists([]))
+        .map_err(|error| SqlError::Sqlite {
+            code: 1,
+            message: error.to_string(),
+        })?;
+    if !exists {
+        tokens.replace(Vec::new());
+        return Ok(());
+    }
+    let rows = allow_internal(internal, || read_token_rows(conn))?;
+    tokens.replace(rows);
+    Ok(())
+}
+
+fn read_token_rows(conn: &Connection) -> Result<Vec<(String, IssuedToken)>, SqlError> {
+    let mut statement = conn
+        .prepare("SELECT id, name, token_hash, role, created_at FROM osd1_tokens ORDER BY id")
+        .map_err(|error| SqlError::Sqlite {
+            code: 1,
+            message: error.to_string(),
+        })?;
+    let mut rows = statement.query([]).map_err(|error| SqlError::Sqlite {
+        code: 1,
+        message: error.to_string(),
+    })?;
+    let mut loaded = Vec::new();
+    loop {
+        let next = rows.next().map_err(|error| SqlError::Sqlite {
+            code: 1,
+            message: error.to_string(),
+        })?;
+        let Some(row) = next else { break };
+        let id: i64 = row.get(0).map_err(|error| SqlError::Sqlite {
+            code: 1,
+            message: error.to_string(),
+        })?;
+        let name: String = row.get(1).map_err(|error| SqlError::Sqlite {
+            code: 1,
+            message: error.to_string(),
+        })?;
+        let hash: String = row.get(2).map_err(|error| SqlError::Sqlite {
+            code: 1,
+            message: error.to_string(),
+        })?;
+        let role: String = row.get(3).map_err(|error| SqlError::Sqlite {
+            code: 1,
+            message: error.to_string(),
+        })?;
+        let created_at: i64 = row.get(4).map_err(|error| SqlError::Sqlite {
+            code: 1,
+            message: error.to_string(),
+        })?;
+        let Some(role) = TokenRole::parse(&role) else {
+            continue;
+        };
+        loaded.push((
+            hash,
+            IssuedToken {
+                id,
+                name,
+                role,
+                created_at,
+            },
+        ));
+    }
+    Ok(loaded)
 }
 
 fn is_denied_function(name: &str) -> bool {
@@ -1358,6 +1657,8 @@ fn reopen_connection(
     schema_changed: &Arc<AtomicBool>,
     deny_code: &Arc<AtomicU8>,
     deny_nondeterministic: &Arc<AtomicBool>,
+    access: &Arc<AtomicU8>,
+    tokens_dirty: &Arc<AtomicBool>,
 ) -> Result<Connection, SqlError> {
     let conn = Connection::open(path).map_err(|error| SqlError::Sqlite {
         code: 1,
@@ -1373,6 +1674,8 @@ fn reopen_connection(
         Arc::clone(schema_changed),
         Arc::clone(deny_code),
         Arc::clone(deny_nondeterministic),
+        Arc::clone(access),
+        Arc::clone(tokens_dirty),
     )
     .map_err(|error| SqlError::Sqlite {
         code: 1,
@@ -1911,14 +2214,14 @@ fn rollback(conn: &Connection, internal: &AtomicBool, deny_code: &AtomicU8) {
 }
 
 fn allow_internal<T>(internal: &AtomicBool, f: impl FnOnce() -> T) -> T {
-    internal.store(true, Ordering::Relaxed);
-    struct Clear<'a>(&'a AtomicBool);
-    impl Drop for Clear<'_> {
+    let previous = internal.swap(true, Ordering::Relaxed);
+    struct Restore<'a>(&'a AtomicBool, bool);
+    impl Drop for Restore<'_> {
         fn drop(&mut self) {
-            self.0.store(false, Ordering::Relaxed);
+            self.0.store(self.1, Ordering::Relaxed);
         }
     }
-    let _clear = Clear(internal);
+    let _restore = Restore(internal, previous);
     f()
 }
 
@@ -1960,7 +2263,7 @@ mod fuzz;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use osd1_types::{ResultShape, SqlError};
+    use osd1_types::{ResultShape, SqlAccess, SqlError, TokenRole};
     use std::sync::atomic::AtomicU64;
 
     fn temp_db(name: &str) -> PathBuf {
@@ -1980,6 +2283,8 @@ mod tests {
             shape: ResultShape::Objects,
             deadline: None,
             min_commit_index: None,
+            access: SqlAccess::Full,
+            internal: false,
         }) {
             EnqueueResult::Accepted(receiver) => receiver.blocking_recv().expect("worker reply"),
             EnqueueResult::Full => panic!("queue full"),
@@ -2056,6 +2361,8 @@ mod tests {
             shape: ResultShape::Objects,
             deadline: None,
             min_commit_index: None,
+            access: SqlAccess::Full,
+            internal: false,
         }) {
             EnqueueResult::Accepted(receiver) => receiver.blocking_recv().expect("worker reply"),
             EnqueueResult::Full => panic!("queue full"),
@@ -2700,6 +3007,8 @@ mod tests {
             shape: ResultShape::Objects,
             deadline: None,
             min_commit_index: None,
+            access: SqlAccess::Full,
+            internal: false,
         }
     }
 
@@ -2710,6 +3019,8 @@ mod tests {
             shape: ResultShape::Objects,
             deadline: None,
             min_commit_index: None,
+            access: SqlAccess::Full,
+            internal: false,
         })
     }
 
@@ -2754,6 +3065,8 @@ mod tests {
             shape: ResultShape::Objects,
             deadline: None,
             min_commit_index: None,
+            access: SqlAccess::Full,
+            internal: false,
         };
         let first = worker
             .execute_idempotent(1, 7, 0, request.clone())
@@ -3081,5 +3394,109 @@ mod tests {
             SqlValue::Real(real) => *real == 2.0,
             _ => false,
         }
+    }
+
+    fn run_access(
+        worker: &SqliteWorker,
+        sql: &str,
+        params: Vec<SqlValue>,
+        access: SqlAccess,
+        internal: bool,
+    ) -> Result<SqlResponse, SqlError> {
+        worker.execute_blocking(SqlRequest {
+            sql: sql.to_string(),
+            params,
+            shape: ResultShape::Objects,
+            deadline: None,
+            min_commit_index: None,
+            access,
+            internal,
+        })
+    }
+
+    #[test]
+    fn roles_limit_writes_and_issued_tokens_reload_from_the_file() {
+        let path = temp_db("roles");
+        let worker = SqliteWorker::open(&path, 4, "LOC").unwrap();
+        run(&worker, "CREATE TABLE t(n INTEGER)", vec![]).unwrap();
+        run_access(
+            &worker,
+            "INSERT INTO t(n) VALUES (1)",
+            vec![],
+            SqlAccess::Read,
+            false,
+        )
+        .expect_err("read cannot insert");
+        run_access(
+            &worker,
+            "INSERT INTO t(n) VALUES (1)",
+            vec![],
+            SqlAccess::Write,
+            false,
+        )
+        .expect("write can insert");
+        let denied = run_access(
+            &worker,
+            "CREATE TABLE other(n INTEGER)",
+            vec![],
+            SqlAccess::Write,
+            false,
+        )
+        .expect_err("write cannot create");
+        assert!(
+            matches!(denied, SqlError::AuthorizerDenied { ref message } if message.contains("role")),
+            "{denied:?}"
+        );
+        run_access(
+            &worker,
+            "PRAGMA table_info(t)",
+            vec![],
+            SqlAccess::Read,
+            false,
+        )
+        .expect("read can inspect a table");
+
+        let ddl = "CREATE TABLE osd1_tokens (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            role TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )";
+        run_access(&worker, ddl, vec![], SqlAccess::Full, true).unwrap();
+        let hidden =
+            run(&worker, "SELECT token_hash FROM osd1_tokens", vec![]).expect_err("hidden");
+        assert!(
+            matches!(hidden, SqlError::AuthorizerDenied { .. }),
+            "{hidden:?}"
+        );
+        run_access(
+            &worker,
+            "INSERT INTO osd1_tokens (name, token_hash, role, created_at) VALUES ('reader', ?1, 'read', 5)",
+            vec![SqlValue::Text("hash-1".into())],
+            SqlAccess::Full,
+            true,
+        )
+        .unwrap();
+        let issued = worker.tokens().resolve("hash-1").expect("cached");
+        assert_eq!(issued.role, TokenRole::Read);
+        assert_eq!(issued.name, "reader");
+        assert_eq!(issued.created_at, 5);
+
+        drop(worker);
+        let reopened = SqliteWorker::open(&path, 4, "LOC").unwrap();
+        assert_eq!(
+            reopened.tokens().resolve("hash-1").expect("reloaded").role,
+            TokenRole::Read
+        );
+        run_access(
+            &reopened,
+            "DELETE FROM osd1_tokens WHERE token_hash = 'hash-1'",
+            vec![],
+            SqlAccess::Full,
+            true,
+        )
+        .unwrap();
+        assert!(reopened.tokens().resolve("hash-1").is_none());
     }
 }

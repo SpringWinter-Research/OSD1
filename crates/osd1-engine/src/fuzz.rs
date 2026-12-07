@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use osd1_types::{ResultShape, SqlRequest, SqlValue};
+use osd1_types::{ResultShape, SqlAccess, SqlRequest, SqlValue};
 use rusqlite::{params_from_iter, types::ValueRef, Batch, Connection};
 
 use super::SqliteWorker;
@@ -1081,6 +1081,8 @@ fn run_osd(worker: &SqliteWorker, sql: &str, params: &[SqlValue]) -> Result<Vec<
             shape: ResultShape::Raw,
             deadline: None,
             min_commit_index: None,
+            access: SqlAccess::Full,
+            internal: false,
         })
         .map_err(|error| error.to_string())?;
     Ok(response

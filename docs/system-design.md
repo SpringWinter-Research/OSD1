@@ -44,9 +44,11 @@ Litestream is a sidecar. It copies the leader file. It does not vote, and it doe
 
 ## Access
 
-Set `OSD1_API_TOKEN` when `/query`, `/raw`, and `/mcp` must require a bearer token. The match is exact. A missing token is HTTP 401. A wrong token is HTTP 401. OSD1 does not queue those requests. The startup log replaces the token with `[redacted]`.
+Set `OSD1_API_TOKEN` when `/query`, `/raw`, and `/mcp` must require a bearer token. That value is the root token. It is compared by hashing both sides. A missing token is HTTP 401. A wrong token is HTTP 401. OSD1 does not queue those requests. The startup log replaces the token with `[redacted]`.
 
-`/health`, `/metrics`, `/`, and `/explorer` do not check the token. The explorer stores the token in browser storage. The page sends the token only on `/raw`.
+The root token can create, list, and revoke more tokens. `GET .../session` reports the caller's role. `POST .../tokens` with `{"name","role"}` returns the secret once. The database stores the SHA-256 hex. `GET .../tokens` lists id, name, role, and `created_at`. `DELETE .../tokens/:token_id` revokes one. Roles are `read`, `write`, and `admin`. `read` can query. `write` can also `INSERT`, `UPDATE`, and `DELETE`. `admin` has the same SQL rights as root and can manage tokens. The authorizer enforces that. At most 64 issued tokens. With no root token, those routes return HTTP 403 and the message `set OSD1_API_TOKEN to manage tokens`. A `read` or `write` token that calls them gets HTTP 403.
+
+`/health`, `/metrics`, `/`, and `/explorer` do not check the token. The explorer stores the token in browser storage. The page sends it on `/raw`, `/session`, and `/tokens`. The Tokens tab is shown for the root token and for an admin token.
 
 Each raft frame carries the raft secret. A wrong secret closes the connection. The secret is not a metric label.
 
@@ -94,7 +96,7 @@ The pair `(origin node, command id)` is applied once. A second delivery returns 
 | Old command id with no local entry | Medium | The next-id floor cannot see a commit that exists only on other nodes. |
 | `osd1_applied` grows | Medium | One row stays for each committed command. After a log purge, `body` becomes NULL where `idx` is at or below that purge. A body from the last 3 seconds stays until a later purge. A restart drops those ages. A NULL `idx` keeps its body. OSD1 does not delete the row. |
 | Parent-directory sync can fail with no error | Medium | OSD1 syncs the temp file. OSD1 then syncs the parent directory. A failure to open or sync that directory is ignored. |
-| Open metrics, health, or the explorer | Medium, when the port is reachable | These routes do not check the token. SQL still requires the token when you set one. |
+| Open metrics, health, or the explorer | Medium, when the port is reachable | These routes do not check the token. SQL still requires the token when you set one. The explorer sends that token on `/raw`, `/session`, and `/tokens`. |
 | Passive checkpoint ignores errors | Low | The WAL can stay large. `busy_timeout` is 0. Metrics do not show the WAL. |
 | Raft directory file with no raft state | Low | Startup can fail with `raft node needs bootstrap or a join address, not both`. |
 | `quick_check` returns more than one row | Low | Open fails. |

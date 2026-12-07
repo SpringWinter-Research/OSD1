@@ -12,7 +12,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use osd1_types::{parse_params, ResultShape, SqlRequest, SqlValue};
+use osd1_types::{parse_params, ResultShape, SqlAccess, SqlRequest, SqlValue};
 use serde_json::{json, Value};
 
 use crate::{authorize, execute_local, json_response, leaving, AppState};
@@ -26,7 +26,7 @@ const V_MAR: &str = "2025-03-26";
 const SERVER_NAME: &str = "osd1";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const TTL_MS: u64 = 3_600_000;
-const LIST_TABLES_SQL: &str = "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' AND name != 'osd1_applied' ORDER BY name";
+const LIST_TABLES_SQL: &str = "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' AND name NOT IN ('osd1_applied', 'osd1_tokens') ORDER BY name";
 const DESCRIBE_TABLE_SQL: &str = "SELECT type, name, sql FROM sqlite_master WHERE name = ?1 AND type IN ('table', 'view');\nSELECT cid, name, type, \"notnull\", dflt_value, pk FROM pragma_table_info(?1) ORDER BY cid;\nSELECT name, \"unique\", origin, partial FROM pragma_index_list(?1) ORDER BY seq";
 const INSTRUCTIONS: &str = "OSD1 is one SQLite database. query runs SQL. create_table, alter_table, and drop_table build those statements. list_tables reads sqlite_master. describe_table reads one table's columns, indexes, and CREATE text. load_extension stays denied. Call this endpoint on the process that owns the database.";
 
@@ -314,6 +314,8 @@ async fn call_tool(
             shape: ResultShape::Objects,
             deadline: None,
             min_commit_index: None,
+            access: SqlAccess::Full,
+            internal: false,
         },
         "describe_table" => match describe_request(&arguments) {
             Ok(request) => request,
@@ -343,6 +345,8 @@ fn sql_request(sql: String) -> SqlRequest {
         shape: ResultShape::Objects,
         deadline: None,
         min_commit_index: None,
+        access: SqlAccess::Full,
+        internal: false,
     }
 }
 
@@ -390,6 +394,8 @@ fn describe_request(arguments: &Value) -> Result<SqlRequest, String> {
         shape: ResultShape::Objects,
         deadline: None,
         min_commit_index: None,
+        access: SqlAccess::Full,
+        internal: false,
     })
 }
 
@@ -406,6 +412,8 @@ fn query_request(arguments: &Value) -> Result<SqlRequest, String> {
         shape: ResultShape::Objects,
         deadline: None,
         min_commit_index: None,
+        access: SqlAccess::Full,
+        internal: false,
     })
 }
 

@@ -2,6 +2,7 @@
 
 mod mcp;
 mod metrics;
+mod tokens;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,8 +18,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use metrics::{route_label, Metrics, SqlObservation, APPLY_LAG_NOT_READY};
 use osd1_types::{
-    parse_params, row_to_object, EnqueueResult, ResultShape, SqlError, SqlRequest, SqlResponse,
-    SqlValue, StatementResult, ERROR_BAD_REQUEST, ERROR_QUEUE_FULL, ERROR_SQL, ERROR_UNAUTHORIZED,
+    parse_params, row_to_object, EnqueueResult, ResultShape, SqlAccess, SqlError, SqlRequest,
+    SqlResponse, SqlValue, StatementResult, TokenDirectory, TokenRole, ERROR_BAD_REQUEST,
+    ERROR_FORBIDDEN, ERROR_QUEUE_FULL, ERROR_SQL, ERROR_UNAUTHORIZED,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -42,6 +44,8 @@ pub struct AppState {
     pub local_database_id: Option<String>,
     /// database id to `http://host:port` of the process that owns that file.
     pub routes: HashMap<String, String>,
+    /// Issued tokens. The SQL thread fills this. Empty on a router.
+    pub tokens: Arc<TokenDirectory>,
 }
 
 impl AppState {
@@ -59,6 +63,38 @@ impl AppState {
             draining: Arc::new(AtomicBool::new(false)),
             local_database_id: None,
             routes: HashMap::new(),
+            tokens: Arc::new(TokenDirectory::new()),
+        }
+    }
+}
+
+/// Who presented the bearer token.
+#[derive(Clone, Copy)]
+pub(crate) enum Caller {
+    /// `OSD1_API_TOKEN` is unset. SQL stays open. Token routes stay closed.
+    Open,
+    /// The environment token. It is not stored and cannot be revoked here.
+    Root,
+    Issued(TokenRole),
+}
+
+impl Caller {
+    fn access(self) -> SqlAccess {
+        match self {
+            Caller::Open | Caller::Root => SqlAccess::Full,
+            Caller::Issued(role) => role.access(),
+        }
+    }
+
+    fn can_manage_tokens(self) -> bool {
+        matches!(self, Caller::Root | Caller::Issued(TokenRole::Admin))
+    }
+
+    fn role_name(self) -> &'static str {
+        match self {
+            Caller::Open => "open",
+            Caller::Root => "root",
+            Caller::Issued(role) => role.as_str(),
         }
     }
 }
@@ -71,6 +107,8 @@ impl AppState {
 /// Path ids are ignored unless `local_database_id` or `routes` is set.
 /// The explorer page calls `/raw` with the token.
 /// `POST /mcp` is the Model Context Protocol endpoint. It uses the same token and the same queue.
+/// `GET .../session` reports the caller's role. `GET`, `POST`, and `DELETE .../tokens`
+/// create and revoke issued tokens. The root token is `OSD1_API_TOKEN`.
 pub fn router(state: AppState) -> Router {
     let max_body_bytes = state.max_body_bytes;
     let metrics = state.metrics.clone();
@@ -92,6 +130,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/accounts/{account_id}/d1/database/{database_id}/raw",
             post(raw),
+        )
+        .route(
+            "/accounts/{account_id}/d1/database/{database_id}/session",
+            get(tokens::session),
+        )
+        .route(
+            "/accounts/{account_id}/d1/database/{database_id}/tokens",
+            get(tokens::list).post(tokens::create),
+        )
+        .route(
+            "/accounts/{account_id}/d1/database/{database_id}/tokens/{token_id}",
+            axum::routing::delete(tokens::delete),
         )
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(middleware::from_fn(move |request: Request, next: Next| {
@@ -207,10 +257,17 @@ async fn dispatch(
     match route_target(state, database) {
         Target::Local => handle(state, headers, body, shape).await,
         Target::Proxy(upstream) => {
-            if let Err(response) = authorize(state, headers) {
+            if let Err(response) = authorize_forward(state, headers) {
                 return *response;
             }
-            proxy(state, &upstream, account, database, headers, body, shape).await
+            let suffix = match shape {
+                ResultShape::Objects => "query",
+                ResultShape::Raw => "raw",
+            };
+            proxy(
+                state, &upstream, account, database, "POST", suffix, headers, body,
+            )
+            .await
         }
         Target::Unknown => fail(
             StatusCode::NOT_FOUND,
@@ -239,14 +296,15 @@ fn route_target(state: &AppState, database: &str) -> Target {
     Target::Unknown
 }
 
-async fn proxy(
+pub(crate) async fn proxy(
     state: &AppState,
     upstream: &str,
     account: &str,
     database: &str,
+    method: &str,
+    suffix: &str,
     headers: &HeaderMap,
     body: &[u8],
-    shape: ResultShape,
 ) -> Response {
     let Some((host, port)) = parse_upstream(upstream) else {
         return fail(
@@ -264,12 +322,18 @@ async fn proxy(
             "database id is not a single path segment",
         );
     }
-    let kind = match shape {
-        ResultShape::Objects => "query",
-        ResultShape::Raw => "raw",
-    };
-    let path = format!("/accounts/{account}/d1/database/{database}/{kind}");
-    match forward(&host, port, &path, headers, body, state.max_response_bytes).await {
+    let path = format!("/accounts/{account}/d1/database/{database}/{suffix}");
+    match forward(
+        &host,
+        port,
+        method,
+        &path,
+        headers,
+        body,
+        state.max_response_bytes,
+    )
+    .await
+    {
         Ok((status, bytes)) => {
             let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
             (
@@ -301,6 +365,7 @@ fn parse_upstream(upstream: &str) -> Option<(String, u16)> {
 async fn forward(
     host: &str,
     port: u16,
+    method: &str,
     path: &str,
     headers: &HeaderMap,
     body: &[u8],
@@ -311,7 +376,7 @@ async fn forward(
         .map_err(|error| error.to_string())?;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
         body.len()
     );
     if let Some(value) = headers.get(header::AUTHORIZATION) {
@@ -376,70 +441,85 @@ async fn handle(
     execute_local(state, headers, request).await
 }
 
-async fn execute_local(state: &AppState, headers: &HeaderMap, mut request: SqlRequest) -> Response {
-    if state.draining.load(Ordering::Relaxed) {
-        return leaving();
+async fn execute_local(state: &AppState, headers: &HeaderMap, request: SqlRequest) -> Response {
+    let shape = request.shape;
+    match execute_result(state, headers, request).await {
+        Ok(response) => limited_success(state, &response, shape),
+        Err(response) => response,
     }
-    if let Err(response) = authorize(state, headers) {
-        return *response;
+}
+
+/// Run one request on the SQL queue.
+///
+/// A non-internal request takes its role from the bearer token.
+/// An internal request is token-table SQL and requires the root token or an admin token.
+pub(crate) async fn execute_result(
+    state: &AppState,
+    headers: &HeaderMap,
+    mut request: SqlRequest,
+) -> Result<SqlResponse, Response> {
+    if state.draining.load(Ordering::Relaxed) {
+        return Err(leaving());
+    }
+    let caller = match authorize(state, headers) {
+        Ok(caller) => caller,
+        Err(response) => return Err(*response),
+    };
+    if request.internal {
+        if !caller.can_manage_tokens() {
+            return Err(forbidden_tokens(caller));
+        }
+    } else {
+        request.access = caller.access();
     }
     if let Some(limit) = state.request_timeout {
         request.deadline = Some(Instant::now() + limit);
     }
     if let Err(response) = apply_min_commit_index(&mut request, headers) {
-        return *response;
+        return Err(*response);
     }
     let shape = request.shape;
-    match state.executor.enqueue(request) {
-        EnqueueResult::Accepted(receiver) => wait_for_sql(state, receiver, shape).await,
-        EnqueueResult::Full => {
-            state.metrics.observe_sql("queue_full", shape, None);
-            queue_full()
-        }
-        EnqueueResult::Closed => {
-            state.metrics.observe_sql("shut_down", shape, None);
-            shut_down()
-        }
-    }
-}
-
-async fn wait_for_sql(
-    state: &AppState,
-    receiver: tokio::sync::oneshot::Receiver<Result<SqlResponse, SqlError>>,
-    shape: ResultShape,
-) -> Response {
     let pending = async {
-        match receiver.await {
-            Ok(Ok(response)) => limited_success(state, &response, shape),
-            Ok(Err(SqlError::ShuttingDown)) => {
-                state.metrics.observe_sql("shut_down", shape, None);
-                shut_down()
-            }
-            Ok(Err(SqlError::QueueFull)) => {
+        match state.executor.enqueue(request) {
+            EnqueueResult::Accepted(receiver) => match receiver.await {
+                Ok(Ok(response)) => Ok(response),
+                Ok(Err(SqlError::ShuttingDown)) => {
+                    state.metrics.observe_sql("shut_down", shape, None);
+                    Err(shut_down())
+                }
+                Ok(Err(SqlError::QueueFull)) => {
+                    state.metrics.observe_sql("queue_full", shape, None);
+                    Err(queue_full())
+                }
+                Ok(Err(SqlError::TimedOut)) => {
+                    state.metrics.observe_sql("timeout", shape, None);
+                    Err(request_timed_out())
+                }
+                Ok(Err(error)) => {
+                    state.metrics.observe_sql("sql_error", shape, None);
+                    Err(fail(StatusCode::BAD_REQUEST, ERROR_SQL, error.to_string()))
+                }
+                Err(_recv) => {
+                    state.metrics.observe_sql("shut_down", shape, None);
+                    Err(shut_down())
+                }
+            },
+            EnqueueResult::Full => {
                 state.metrics.observe_sql("queue_full", shape, None);
-                queue_full()
+                Err(queue_full())
             }
-            Ok(Err(SqlError::TimedOut)) => {
-                state.metrics.observe_sql("timeout", shape, None);
-                request_timed_out()
-            }
-            Ok(Err(error)) => {
-                state.metrics.observe_sql("sql_error", shape, None);
-                fail(StatusCode::BAD_REQUEST, ERROR_SQL, error.to_string())
-            }
-            // The worker dropped the response channel.
-            Err(_recv) => {
+            EnqueueResult::Closed => {
                 state.metrics.observe_sql("shut_down", shape, None);
-                shut_down()
+                Err(shut_down())
             }
         }
     };
     match state.request_timeout {
         Some(limit) => match tokio::time::timeout(limit, pending).await {
-            Ok(response) => response,
+            Ok(result) => result,
             Err(_elapsed) => {
                 state.metrics.observe_sql("timeout", shape, None);
-                request_timed_out()
+                Err(request_timed_out())
             }
         },
         None => pending.await,
@@ -493,7 +573,7 @@ fn apply_min_commit_index(
     }
 }
 
-fn observation_from(response: &SqlResponse) -> SqlObservation {
+pub(crate) fn observation_from(response: &SqlResponse) -> SqlObservation {
     let mut seconds = 0.0;
     let mut rows_read = 0;
     let mut rows_written = 0;
@@ -513,30 +593,62 @@ fn observation_from(response: &SqlResponse) -> SqlObservation {
     }
 }
 
-fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), Box<Response>> {
+pub(crate) fn authorize(state: &AppState, headers: &HeaderMap) -> Result<Caller, Box<Response>> {
     let Some(expected) = state.api_token.as_deref() else {
-        return Ok(());
+        return Ok(Caller::Open);
     };
-    let allowed = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| bearer_matches(value, expected));
-    if allowed {
+    let Some(secret) = bearer_secret(headers) else {
+        return Err(Box::new(unauthorized()));
+    };
+    if tokens::secrets_match(&secret, expected) {
+        return Ok(Caller::Root);
+    }
+    if let Some(issued) = state.tokens.resolve(&tokens::token_hash(&secret)) {
+        return Ok(Caller::Issued(issued.role));
+    }
+    Err(Box::new(unauthorized()))
+}
+
+/// A router does not know issued tokens. It forwards a bearer and the database checks it.
+pub(crate) fn authorize_forward(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), Box<Response>> {
+    if state.api_token.is_none() {
+        return Ok(());
+    }
+    if bearer_secret(headers).is_some() {
         Ok(())
     } else {
-        Err(Box::new(fail(
-            StatusCode::UNAUTHORIZED,
-            ERROR_UNAUTHORIZED,
-            "unauthorized",
-        )))
+        Err(Box::new(unauthorized()))
     }
 }
 
-fn bearer_matches(value: &str, expected: &str) -> bool {
-    let Some((scheme, token)) = value.trim().split_once(char::is_whitespace) else {
-        return false;
+pub(crate) fn bearer_secret(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.trim().split_once(char::is_whitespace)?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = token.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+fn unauthorized() -> Response {
+    fail(StatusCode::UNAUTHORIZED, ERROR_UNAUTHORIZED, "unauthorized")
+}
+
+pub(crate) fn forbidden_tokens(caller: Caller) -> Response {
+    let message = if matches!(caller, Caller::Open) {
+        "set OSD1_API_TOKEN to manage tokens"
+    } else {
+        "this token cannot manage api tokens"
     };
-    scheme.eq_ignore_ascii_case("bearer") && token.trim() == expected
+    fail(StatusCode::FORBIDDEN, ERROR_FORBIDDEN, message)
 }
 
 fn parse_request(body: &[u8], shape: ResultShape) -> Result<SqlRequest, Box<Response>> {
@@ -564,6 +676,8 @@ fn parse_request(body: &[u8], shape: ResultShape) -> Result<SqlRequest, Box<Resp
         shape,
         deadline: None,
         min_commit_index: None,
+        access: SqlAccess::Full,
+        internal: false,
     })
 }
 
@@ -944,9 +1058,28 @@ mod tests {
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.expect("accept");
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let mut buf = vec![0u8; 8192];
-            let n = stream.read(&mut buf).await.expect("read");
-            *seen_task.lock().await = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = stream.read(&mut chunk).await.expect("read");
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let Some(header_end) = buf.windows(4).position(|window| window == b"\r\n\r\n")
+                else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&buf[..header_end]);
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length: ")?.trim().parse().ok())
+                    .unwrap_or(0);
+                if buf.len() >= header_end + 4 + length {
+                    break;
+                }
+            }
+            *seen_task.lock().await = String::from_utf8_lossy(&buf).into_owned();
             let body = r#"{"success":true,"errors":[],"messages":[],"result":[]}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1161,6 +1294,11 @@ mod tests {
                 text.contains("/accounts/local/d1/database/local/raw"),
                 "{uri}"
             );
+            assert!(
+                text.contains("/accounts/local/d1/database/local/session"),
+                "{uri}"
+            );
+            assert!(text.contains("id=\"tokens-tab\""), "{uri}");
         }
         assert!(fake.requests.lock().unwrap().is_empty());
         let response = app
@@ -1777,7 +1915,7 @@ mod tests {
         assert_eq!(recorded[2].sql, "DROP TABLE \"notes\"");
         assert_eq!(
             recorded[3].sql,
-            "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' AND name != 'osd1_applied' ORDER BY name"
+            "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' AND name NOT IN ('osd1_applied', 'osd1_tokens') ORDER BY name"
         );
         assert!(recorded.iter().all(|request| request.params.is_empty()));
     }
@@ -2041,5 +2179,236 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["errors"][0]["message"], "node is leaving the cluster");
         assert!(fake.requests.lock().unwrap().is_empty());
+    }
+
+    fn call(method: &str, uri: &str, token: Option<&str>, body: Option<&str>) -> Request<Body> {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if body.is_some() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        builder
+            .body(Body::from(body.unwrap_or("").to_owned()))
+            .unwrap()
+    }
+
+    fn token_app(root: Option<&str>) -> axum::Router {
+        let path = std::env::temp_dir().join(format!(
+            "osd1-http-tokens-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let worker = osd1_engine::SqliteWorker::open(&path, 8, "LOC").expect("open");
+        let tokens = worker.tokens();
+        let executor: Arc<dyn SqlExecutor> = Arc::new(worker);
+        let mut state = AppState::new(executor, root.map(str::to_string));
+        state.tokens = tokens;
+        router(state)
+    }
+
+    #[tokio::test]
+    async fn issued_tokens_keep_their_role() {
+        let app = token_app(Some("root-secret"));
+        let session = "/accounts/local/d1/database/local/session";
+        let tokens = "/accounts/local/d1/database/local/tokens";
+        let query = "/accounts/local/d1/database/local/query";
+
+        let (status, _, body) =
+            dispatch(app.clone(), call("GET", session, Some("root-secret"), None)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["role"], json!("root"));
+        assert_eq!(body["manage_tokens"], json!(true));
+
+        let (status, _, body) = dispatch(
+            app.clone(),
+            call(
+                "POST",
+                tokens,
+                Some("root-secret"),
+                Some(r#"{"name":"reader","role":"read"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reader = body["token"].as_str().expect("secret").to_string();
+        assert!(reader.starts_with("osd1_"));
+        let reader_id = body["id"].as_i64().expect("id");
+
+        let (status, _, body) =
+            dispatch(app.clone(), call("GET", tokens, Some("root-secret"), None)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["tokens"][0]["name"], json!("reader"));
+        assert_eq!(body["tokens"][0]["role"], json!("read"));
+        assert!(!body.to_string().contains(&reader));
+
+        let (status, _, body) = dispatch(
+            app.clone(),
+            call(
+                "POST",
+                query,
+                Some(&reader),
+                Some(r#"{"sql":"SELECT 1 AS n"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["result"][0]["results"][0]["n"], json!(1));
+
+        let (status, _, body) = dispatch(
+            app.clone(),
+            call(
+                "POST",
+                query,
+                Some("root-secret"),
+                Some(r#"{"sql":"CREATE TABLE t(n INTEGER)"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, _, body) = dispatch(
+            app.clone(),
+            call(
+                "POST",
+                query,
+                Some(&reader),
+                Some(r#"{"sql":"INSERT INTO t(n) VALUES (1)"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["errors"][0]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("role"));
+
+        let (status, _, body) = dispatch(
+            app.clone(),
+            call(
+                "POST",
+                tokens,
+                Some(&reader),
+                Some(r#"{"name":"nope","role":"admin"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        let (status, _, body) = dispatch(
+            app.clone(),
+            call(
+                "POST",
+                tokens,
+                Some("root-secret"),
+                Some(r#"{"name":"writer","role":"write"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let writer = body["token"].as_str().expect("writer").to_string();
+        let (status, _, body) = dispatch(
+            app.clone(),
+            call(
+                "POST",
+                query,
+                Some(&writer),
+                Some(r#"{"sql":"INSERT INTO t(n) VALUES (2)"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _, body) = dispatch(
+            app.clone(),
+            call(
+                "POST",
+                query,
+                Some(&writer),
+                Some(r#"{"sql":"CREATE TABLE u(n INTEGER)"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        let (status, _, body) = dispatch(
+            app.clone(),
+            call(
+                "POST",
+                tokens,
+                Some("root-secret"),
+                Some(r#"{"name":"owner","role":"admin"}"#),
+            ),
+        )
+        .await;
+        let admin = body["token"].as_str().expect("admin").to_string();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _, body) = dispatch(
+            app.clone(),
+            call(
+                "POST",
+                tokens,
+                Some(&admin),
+                Some(r#"{"name":"extra","role":"read"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, _, body) = dispatch(
+            app.clone(),
+            call(
+                "POST",
+                query,
+                Some("root-secret"),
+                Some(r#"{"sql":"SELECT token_hash FROM osd1_tokens"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["errors"][0]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("osd1_tokens"));
+
+        let (status, _, _) = dispatch(
+            app.clone(),
+            call(
+                "DELETE",
+                &format!("{tokens}/{reader_id}"),
+                Some("root-secret"),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = dispatch(
+            app.clone(),
+            call("POST", query, Some(&reader), Some(r#"{"sql":"SELECT 1"}"#)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let open = token_app(None);
+        let (status, _, body) = dispatch(
+            open.clone(),
+            call("POST", query, None, Some(r#"{"sql":"SELECT 1 AS n"}"#)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _, body) = dispatch(
+            open,
+            call(
+                "POST",
+                tokens,
+                None,
+                Some(r#"{"name":"nope","role":"admin"}"#),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     }
 }

@@ -153,6 +153,8 @@ impl RaftExec {
             sql: request.sql,
             params_json: params_json(&request.params)?,
             log_index: 0,
+            access: request.access.code(),
+            internal: request.internal,
         };
         // One id for this HTTP request. A timed-out forward retries that id
         // so a commit that already happened is not applied twice.

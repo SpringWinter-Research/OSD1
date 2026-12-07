@@ -17,7 +17,7 @@ Locks, the log record, and idempotent apply are on the [low-level design](low-le
 
 ## Client layer
 
-`POST /accounts/:account_id/d1/database/:database_id/query`, the matching `/raw` route, and `POST /mcp` execute SQL. They wait on the same bounded queue. A full queue returns HTTP 429 and does not block. `GET /health`, `GET /metrics`, `GET /`, and `GET /explorer` skip the queue. The explorer pages are HTML and do not check the token. The page sends the bearer token only on `/raw`. `POST /mcp` uses the same token. The router process does not execute SQL on `/mcp`.
+`POST /accounts/:account_id/d1/database/:database_id/query`, the matching `/raw` route, and `POST /mcp` execute SQL. They wait on the same bounded queue. A full queue returns HTTP 429 and does not block. `GET .../session`, `GET` and `POST .../tokens`, and `DELETE .../tokens/:token_id` manage issued tokens. Their SQL uses that same queue. `GET /health`, `GET /metrics`, `GET /`, and `GET /explorer` skip the queue. The explorer pages are HTML and do not check the token. The page sends the bearer token on `/raw`, `/session`, and `/tokens`. `POST /mcp` uses the same token. The router process does not execute SQL on `/mcp`.
 
 The account id and the database id in the path are ignored unless you set `OSD1_DATABASE_ID` or `OSD1_ROUTES`. One process still has one database.
 
@@ -111,9 +111,11 @@ OSD1 itself may run `BEGIN`, `COMMIT`, `ROLLBACK`, the `osd1_applied` statements
 | `function is not allowed` | `load_extension`, `readfile`, or `writefile` |
 | `nondeterministic function is not allowed` | The raft-mode function list above |
 | `osd1_applied is reserved` | A client read or write of that table |
+| `osd1_tokens is reserved` | A client read or write of that table |
+| `role does not allow this statement` | The bearer token's role cannot run that action |
 | `pragma is not allowed` | `synchronous`, `journal_mode`, `wal_autocheckpoint`, `locking_mode`, `mmap_size`, `page_size`, or `cache_size` |
 
-`table_info` and `integrity_check` stay allowed.
+`table_info` and `integrity_check` stay allowed. A `read` or `write` token may also run `table_xinfo`, `index_list`, `index_info`, `index_xinfo`, `foreign_key_list`, `foreign_key_check`, `database_list`, `table_list`, `collation_list`, `function_list`, `module_list`, `compile_options`, `quick_check`, and `data_version`. A `read` token cannot insert, update, or delete. A `write` token cannot change the schema. Root and `admin` keep the SQL rights above. Token rows are loaded by the SQL thread. HTTP reads that cache and does not open a second connection.
 
 ### Files
 
@@ -132,7 +134,7 @@ Stop every node before you restore a raft cluster. The steps are on the [backup 
 
 ### Several databases
 
-One database is one process. `OSD1_ROUTER=1` reads `OSD1_ROUTES` and proxies `/query` and `/raw`. The router does not open SQLite. It does not execute `/mcp` tools. It copies the `Authorization` header. It returns the upstream status and the JSON body. It does not copy the commit-index headers. The process that executes SQL reads and writes those headers.
+One database is one process. `OSD1_ROUTER=1` reads `OSD1_ROUTES` and proxies `/query`, `/raw`, `/session`, and `/tokens`. The router does not open SQLite. It does not execute `/mcp` tools. It copies the `Authorization` header. When the router has a root token, a request must present a bearer. The database process checks that bearer, including an issued token. The router returns the upstream status and the JSON body. It does not copy the commit-index headers. The process that executes SQL reads and writes those headers.
 
 Each route line is `database_id http://host:port`. Blank lines and `#` comments are skipped. The upstream URL has no path. The router rejects a database id that contains `/`, `?`, a space, or a newline. It stops at `OSD1_MAX_RESPONSE_BYTES` of payload, or at that limit plus 64 KiB of socket bytes. The upstream request sets `Connection: close`.
 

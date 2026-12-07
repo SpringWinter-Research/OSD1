@@ -4,8 +4,8 @@
 //! format only carries that value from the apply hook back to the client.
 
 use osd1_types::{
-    parse_params, ResultShape, SqlError, SqlRequest, SqlResponse, SqlValue, StatementMeta,
-    StatementResult,
+    parse_params, ResultShape, SqlAccess, SqlError, SqlRequest, SqlResponse, SqlValue,
+    StatementMeta, StatementResult,
 };
 use serde::Deserialize;
 use serde::Serialize;
@@ -51,15 +51,18 @@ pub(crate) fn params_json(params: &[SqlValue]) -> Result<String, SqlError> {
     serde_json::to_string(&values).map_err(|error| sql_error(error.to_string()))
 }
 
-pub(crate) fn command_request(sql: &str, params_json: &str) -> Result<SqlRequest, SqlError> {
-    let value = serde_json::from_str(params_json).map_err(|error| sql_error(error.to_string()))?;
+pub(crate) fn command_request(command: &osd1_raft::SqlCommand) -> Result<SqlRequest, SqlError> {
+    let value =
+        serde_json::from_str(&command.params_json).map_err(|error| sql_error(error.to_string()))?;
     let params = parse_params(Some(value)).map_err(|error| sql_error(error.to_string()))?;
     Ok(SqlRequest {
-        sql: sql.to_string(),
+        sql: command.sql.clone(),
         params,
         shape: ResultShape::Objects,
         deadline: None,
         min_commit_index: None,
+        access: SqlAccess::from_code(command.access),
+        internal: command.internal,
     })
 }
 

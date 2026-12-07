@@ -114,7 +114,7 @@ curl -sS http://127.0.0.1:8080/health
 {"ok":true,"ready":true}
 ```
 
-Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) for the table explorer. Sign in with the same bearer token. Leave the token blank when the server has no token. Health rules are on the [monitoring](monitoring.md) page.
+Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) for the table explorer. Sign in with the same bearer token. Leave the token blank when the server has no token. With a root token or an admin token, the Tokens tab creates more tokens. Roles are `read`, `write`, and `admin`. Health rules are on the [monitoring](monitoring.md) page.
 
 **3. Run a query**
 
@@ -140,7 +140,7 @@ That build includes Raft. `OSD1_DB_PATH` defaults to `./data/osd1.db`. `OSD1_HTT
 - Native SQL. Parameters use the SQLite bind API.
 - One transaction for each HTTP request in simple mode, on a leader read, and on a raft apply.
 - A fixed-size queue. Extra requests get HTTP 429.
-- Bearer-token authentication on `/query`, `/raw`, and `/mcp`.
+- Bearer-token authentication on `/query`, `/raw`, and `/mcp`, plus issued tokens with `read`, `write`, and `admin` roles.
 - A table explorer at `/` and `/explorer`.
 - `GET /metrics` in Prometheus text format.
 - Optional raft mode. Followers serve local reads and forward writes to the leader.

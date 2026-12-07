@@ -1,6 +1,6 @@
 ---
 title: API examples
-description: Recorded /health, /query, and /raw calls, the MCP tools, and the HTTP status codes.
+description: Recorded /health, /query, /raw, and token calls, the MCP tools, and the HTTP status codes.
 ---
 
 # API examples
@@ -49,6 +49,7 @@ curl -sS -H "Authorization: Bearer test-token" -H "content-type: application/jso
 | 400 | 7500 | SQLite or the authorizer rejected the SQL, or the JSON answer is too large |
 | 400 | 7400 | Bad JSON, empty `sql`, a bad parameter, or a bad `x-osd1-min-commit-index`. An absent header stays unset |
 | 401 | 10000 | Missing or wrong bearer token |
+| 403 | 10003 | This token cannot manage API tokens, or `OSD1_API_TOKEN` is unset |
 | 404 | 7400 | `database_id` matches neither `OSD1_DATABASE_ID` nor `OSD1_ROUTES` |
 | 413 | | The body is over the size limit. SQL does not run |
 | 429 | 10001 | The queue is full. The header is `x-should-retry: false` |
@@ -104,11 +105,48 @@ Delete a table:
 DROP TABLE notes;
 ```
 
-`DROP TABLE osd1_applied` is denied. The message is `osd1_applied is reserved`.
+`DROP TABLE osd1_applied` is denied. The message is `osd1_applied is reserved`. `osd1_tokens` is reserved the same way. The message is `osd1_tokens is reserved`. A `read` token that writes, or a `write` token that changes the schema, is denied with `role does not allow this statement`.
 
 An `fts5` table and a `vec0` table use the same `CREATE` and the same `DROP`. Change one of those tables by dropping it and creating it again.
 
 Row changes use the same route. `INSERT` adds a row. `UPDATE` changes a row. `DELETE` removes a row.
+
+## API tokens
+
+`OSD1_API_TOKEN` is the root token. It is not stored. `GET .../session` reports the caller.
+
+```bash
+curl -sS -H "Authorization: Bearer test-token" \
+  http://127.0.0.1:8091/accounts/a/d1/database/b/session
+```
+
+```json
+{"role":"root","manage_tokens":true}
+```
+
+`POST .../tokens` creates an issued token. The secret is in this response only. The database stores the SHA-256 hex. Roles are `read`, `write`, and `admin`. At most 64 issued tokens.
+
+```bash
+curl -sS -H "Authorization: Bearer test-token" -H "content-type: application/json" \
+  -d '{"name":"reader","role":"read"}' \
+  http://127.0.0.1:8091/accounts/a/d1/database/b/tokens
+```
+
+```json
+{"id":1,"name":"reader","role":"read","token":"osd1_HO4oPhGL9-EBQjAaFVQnNz1E2lGvq8zCIuA_iWHsrdk","created_at":1796638519684}
+```
+
+`GET .../tokens` lists issued tokens. It does not return the secret.
+
+```json
+{"tokens":[{"id":1,"name":"reader","role":"read","created_at":1796638519684}]}
+```
+
+A `read` token can query. `CREATE TABLE` from that token returned HTTP 400, code 7500, message `role does not allow this statement`. A `write` token inserted a row. The same `CREATE TABLE` from that token returned the same message. A `read` token that calls `POST .../tokens` gets HTTP 403, code 10003, message `this token cannot manage api tokens`.
+
+`DELETE .../tokens/1` with the root token returned `{"deleted":true}`. A later query with that secret returned HTTP 401.
+
+The explorer Tokens tab calls these routes. It is shown for the root token and for an admin token. A `read` token hides New, Index, Drop, and the insert form. A `write` token hides New, Index, and Drop.
 
 ## Model Context Protocol
 

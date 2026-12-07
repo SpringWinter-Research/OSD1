@@ -338,6 +338,10 @@ pub fn route_label(path: &str) -> &'static str {
         "raw"
     } else if path == "/mcp" {
         "mcp"
+    } else if path.ends_with("/tokens") || path.contains("/tokens/") {
+        "tokens"
+    } else if path.ends_with("/session") {
+        "session"
     } else {
         "other"
     }
@@ -355,6 +359,7 @@ fn status_label(status: u16) -> &'static str {
         200 => "200",
         400 => "400",
         401 => "401",
+        403 => "403",
         413 => "413",
         429 => "429",
         500 => "500",

@@ -63,7 +63,7 @@ curl -sS http://127.0.0.1:8080/health
 {"ok":true,"ready":true}
 ```
 
-Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) for the table explorer. Sign in with the same bearer token. Leave the token blank when the server has no token.
+Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) for the table explorer. Sign in with the same bearer token. Leave the token blank when the server has no token. With a root token or an admin token, the Tokens tab creates more tokens. A `read` token can query. A `write` token can also change rows. An `admin` token can change the schema and manage tokens. The secret is shown once.
 
 **3. Run a query**
 

@@ -23,6 +23,12 @@ pub struct SqlCommand {
     /// Log index, set on the apply clone. Zero in the stored log entry.
     #[serde(default, skip_serializing_if = "u64_is_zero")]
     pub log_index: u64,
+    /// [`osd1_types::SqlAccess`] code. Old log entries omit it and stay `Full`.
+    #[serde(default)]
+    pub access: u8,
+    /// Token-table SQL. Old log entries omit it.
+    #[serde(default)]
+    pub internal: bool,
 }
 
 fn u64_is_zero(value: &u64) -> bool {

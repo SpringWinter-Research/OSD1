@@ -709,6 +709,8 @@ mod tests {
                 sql: "create table t(n integer)".into(),
                 params_json: "[]".into(),
                 log_index: 0,
+                access: 0,
+                internal: false,
             })
             .await
             .unwrap();

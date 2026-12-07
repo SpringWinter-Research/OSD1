@@ -24,7 +24,7 @@ helm install osd1 deploy/helm/osd1 \
   --set replicaCount=3
 ```
 
-The client Service is `<release>.<namespace>.svc:<port>`. `/query`, `/raw`, and `/mcp` use the bearer token. `/health`, `/metrics`, and the explorer do not.
+The client Service is `<release>.<namespace>.svc:<port>`. `/query`, `/raw`, `/mcp`, `/session`, and `/tokens` use the bearer token. That value is the root token. The explorer can create `read`, `write`, and `admin` tokens from it. `/health`, `/metrics`, and the explorer page do not check a token.
 
 ```bash
 curl -sS -H "Authorization: Bearer dev-token" -H "content-type: application/json" \

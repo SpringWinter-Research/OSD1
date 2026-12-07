@@ -19,6 +19,8 @@ pub const ERROR_BAD_REQUEST: i64 = 7400;
 pub const ERROR_UNAUTHORIZED: i64 = 10000;
 /// The bounded FIFO queue refused the request.
 pub const ERROR_QUEUE_FULL: i64 = 10001;
+/// The bearer token is valid and its role cannot perform this call.
+pub const ERROR_FORBIDDEN: i64 = 10003;
 
 /// Region literal accepted by the `cloudflare@4.5.0` `served_by_region` union.
 pub const SERVED_BY_REGION: &str = "WNAM";
@@ -105,6 +107,115 @@ pub enum ResultShape {
     Raw,
 }
 
+/// What a request may do. The SQLite authorizer enforces this.
+///
+/// `Full` is the root token, an admin token, and a server with no token.
+/// `Write` can read and change rows. `Read` can query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum SqlAccess {
+    #[default]
+    Full = 0,
+    Write = 1,
+    Read = 2,
+}
+
+impl SqlAccess {
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => SqlAccess::Write,
+            2 => SqlAccess::Read,
+            _ => SqlAccess::Full,
+        }
+    }
+}
+
+/// Role stored for an issued API token. The root token is not one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenRole {
+    Read,
+    Write,
+    Admin,
+}
+
+impl TokenRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TokenRole::Read => "read",
+            TokenRole::Write => "write",
+            TokenRole::Admin => "admin",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "read" => Some(TokenRole::Read),
+            "write" => Some(TokenRole::Write),
+            "admin" => Some(TokenRole::Admin),
+            _ => None,
+        }
+    }
+
+    pub fn access(self) -> SqlAccess {
+        match self {
+            TokenRole::Read => SqlAccess::Read,
+            TokenRole::Write => SqlAccess::Write,
+            TokenRole::Admin => SqlAccess::Full,
+        }
+    }
+}
+
+/// One issued token, without the secret. The map key is the SHA-256 hex of the secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedToken {
+    pub id: i64,
+    pub name: String,
+    pub role: TokenRole,
+    pub created_at: i64,
+}
+
+/// Hashes of issued tokens. The SQL thread replaces the map. HTTP threads only read it.
+///
+/// A wrong token is rejected from this map and is not queued.
+#[derive(Debug)]
+pub struct TokenDirectory {
+    rows: std::sync::RwLock<std::collections::HashMap<String, IssuedToken>>,
+}
+
+impl TokenDirectory {
+    pub fn new() -> Self {
+        Self {
+            rows: std::sync::RwLock::new(std::collections::HashMap::new()),
+        }
+    }
+
+    pub fn resolve(&self, hash_hex: &str) -> Option<IssuedToken> {
+        self.rows
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(hash_hex)
+            .cloned()
+    }
+
+    pub fn replace(&self, rows: Vec<(String, IssuedToken)>) {
+        let mut map = std::collections::HashMap::with_capacity(rows.len());
+        for (hash, token) in rows {
+            map.insert(hash, token);
+        }
+        *self.rows.write().unwrap_or_else(|error| error.into_inner()) = map;
+    }
+}
+
+impl Default for TokenDirectory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SqlRequest {
     pub sql: String,
@@ -116,6 +227,11 @@ pub struct SqlRequest {
     /// When set, a raft read waits until this node's apply index reaches it.
     /// Simple mode ignores it. The D1 SDK does not send it.
     pub min_commit_index: Option<u64>,
+    /// Authorizer policy for this request. Clients cannot choose it.
+    pub access: SqlAccess,
+    /// OSD1's own token SQL. The authorizer allows `osd1_tokens` only then.
+    /// A client body cannot set this. Raft stores it on the command.
+    pub internal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

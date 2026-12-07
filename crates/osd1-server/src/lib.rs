@@ -157,8 +157,10 @@ async fn run_simple() -> Result<(), Box<dyn std::error::Error>> {
 
     let path = PathBuf::from(&db_path);
     let worker = SqliteWorker::open(&path, capacity, served_by_colo)?;
+    let tokens = worker.tokens();
     let executor: Arc<dyn SqlExecutor> = Arc::new(worker);
     let mut state = AppState::new(executor, api_token.clone());
+    state.tokens = tokens;
     state.max_body_bytes = env_usize("OSD1_MAX_BODY_BYTES", state.max_body_bytes);
     state.max_response_bytes = env_usize("OSD1_MAX_RESPONSE_BYTES", state.max_response_bytes);
     state.request_timeout = match env_u64("OSD1_REQUEST_TIMEOUT_MS", 30_000) {
@@ -314,6 +316,7 @@ pub async fn start_node(config: NodeConfig) -> Result<RunningNode, std::io::Erro
         .map_err(|error| boot(error.to_string()))?;
     // Raft replays the committed SQL. Nondeterministic functions would diverge.
     worker.deny_nondeterministic(true);
+    let tokens = worker.tokens();
     let worker = Arc::new(worker);
 
     let raft_listener = tokio::net::TcpListener::bind(config.raft_addr).await?;
@@ -424,6 +427,7 @@ pub async fn start_node(config: NodeConfig) -> Result<RunningNode, std::io::Erro
     ));
     let executor: Arc<dyn SqlExecutor> = exec;
     let mut state = AppState::new(Arc::clone(&executor), config.api_token.clone());
+    state.tokens = tokens;
     state.max_body_bytes = config.max_body_bytes;
     state.max_response_bytes = config.max_response_bytes;
     // Reads apply `request_timeout` inside RaftExec. Writes wait for raft so a
@@ -520,7 +524,7 @@ fn apply_hook(worker: Arc<SqliteWorker>) -> ApplyHook {
     Arc::new(move |command| {
         let worker = Arc::clone(&worker);
         Box::pin(async move {
-            let request = match command_request(&command.sql, &command.params_json) {
+            let request = match command_request(&command) {
                 Ok(request) => request,
                 Err(error) => return encode_result(Err(error)),
             };

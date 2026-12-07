@@ -27,6 +27,8 @@ fn command(id: u64, sql: &str) -> SqlCommand {
         sql: sql.to_string(),
         params_json: "[]".to_string(),
         log_index: 0,
+        access: 0,
+        internal: false,
     }
 }
 
